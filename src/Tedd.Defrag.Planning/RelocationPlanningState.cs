@@ -23,9 +23,13 @@ internal sealed class RelocationPlanningState
     public bool AllocationInvalid { get; set; }
 
     public RelocationPlanningState(VolumeLayout layout, int[] candidateOrder, int count, FreeSpaceIndex free,
-        PathRules rules, IReadOnlySet<ulong>? blockedFiles, Action check, JobRequest? defragRequest = null)
+        PathRules rules, IReadOnlySet<ulong>? blockedFiles, Action check, JobRequest? defragRequest = null,
+        RelocationPlanningState? previous = null)
     {
         files = layout.Files;
+        // Goals from an invalidated plan stay where still feasible, so a new barrier
+        // re-plans only the goals it overlaps instead of shifting completed placements.
+        if (previous != null && !ReferenceEquals(previous.files, files)) previous = null;
         order = candidateOrder.AsSpan(0, count).ToArray();
         targets = new long[files.Length]; Array.Fill(targets, -1);
         lengths = new long[files.Length];
@@ -80,11 +84,23 @@ internal sealed class RelocationPlanningState
             cursor = 0;
             var unplaced = new List<int>();
             using var placements = new FreeSpaceIndex(BitmapOperations.FreeRanges(domain, layout.TotalClusters, progress: _ => checkpoint()));
+            if (previous != null)
+                foreach (int index in previous.order)
+                {
+                    CheckWork();
+                    if (previous.targets[index] < 0 || !eligible.Contains(index) || pinned.Contains(index) || previous.lengths[index] != lengths[index]) continue;
+                    var goal = previous.Goal(index);
+                    if (!goal.All(part => placements.Contains(part.Lcn, part.Length))) continue;
+                    foreach (var part in goal) placements.Reserve(part.Lcn, part.Length);
+                    targets[index] = previous.targets[index];
+                    if (goal.Length > 1) scattered[index] = goal;
+                }
             foreach (int index in order)
             {
                 CheckWork();
                 if (!eligible.Contains(index) || pinned.Contains(index)) { constrained.Add(index); continue; }
                 if (lengths[index] == 0) continue;
+                if (targets[index] >= 0) { cursor = Math.Max(cursor, targets[index] + lengths[index]); continue; }
                 if (defragRequest != null && files[index].Extents.Length < 2) continue;
                 long target = -1, preserved = 0;
                 if (defragRequest != null)
@@ -160,7 +176,8 @@ internal sealed class RelocationPlanningState
                     parts.Add(new(vcn, start, length));
                     vcn += length;
                 }
-                if (vcn < lengths[index])
+                // Defragmentation must not spend writes on a layout that is no less fragmented.
+                if (vcn < lengths[index] || defragRequest != null && parts.Count >= files[index].Extents.Length)
                 {
                     foreach (var part in parts) placements.Release(part.Lcn, part.Length);
                     return false;

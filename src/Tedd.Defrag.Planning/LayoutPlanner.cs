@@ -82,6 +82,10 @@ public sealed class LayoutPlanner
         using var freeOwner = retainFreeSpace ? null : free;
         long remaining = request.MaxMoveBytes == 0 ? long.MaxValue : request.MaxMoveBytes / layout.Volume.BytesPerCluster;
         long chunk = Math.Max(1, 16L * 1024 * 1024 / layout.Volume.BytesPerCluster);
+        // A failed move adds a barrier that fixed goals may overlap. Re-plan around it
+        // from the cached order rather than retiring every dependent goal in turn.
+        RelocationPlanningState? previousPlan = null;
+        if (session?.RelocationPlan is { AllocationInvalid: true } stale) { previousPlan = stale; session.RelocationPlan = null; }
         if (session?.RelocationPlan is { } activePlan)
         {
             Report("Continuing relocation plan", 0, 0, "streams", active: 0, peak: 0, force: true);
@@ -191,7 +195,7 @@ public sealed class LayoutPlanner
         {
             Report("Calculating fixed placements", 0, orderCount, "files", force: true);
             var relocationPlan = new RelocationPlanningState(layout, order, orderCount, free, rules,
-                session?.BlockedFiles, Checkpoint);
+                session?.BlockedFiles, Checkpoint, previous: previousPlan);
             if (session != null) session.RelocationPlan = relocationPlan;
             return RelocationBatch(relocationPlan);
         }
@@ -321,7 +325,7 @@ public sealed class LayoutPlanner
             // A lack of whole-file free ranges does not make a fragmented stream
             // immovable. Preserve its largest feasible anchor and clear blockers.
             var relocation = new RelocationPlanningState(layout, order, orderCount, free, rules,
-                session?.BlockedFiles, Checkpoint, request);
+                session?.BlockedFiles, Checkpoint, request, previousPlan);
             if (session != null) session.RelocationPlan = relocation;
             return RelocationBatch(relocation);
         }
@@ -333,7 +337,6 @@ public sealed class LayoutPlanner
 
         MovePlan RelocationBatch(RelocationPlanningState relocation)
         {
-            if (relocation.AllocationInvalid) relocation.Reconcile(free, session?.BlockedFiles);
             var batch = relocation.NextBatch(remaining, chunk, maximumMoves);
             progress?.Invoke(new("Plan ready", batch.FilesConsidered, batch.FilesConsidered, "considered files", 1, 0, peakWorkers,
                 ElapsedMilliseconds: watch.ElapsedMilliseconds,

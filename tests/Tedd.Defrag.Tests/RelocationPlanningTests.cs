@@ -184,11 +184,13 @@ public sealed class RelocationPlanningTests
     }
 
     [Theory]
-    [InlineData(Operation.Alphabetical, false)]
-    [InlineData(Operation.Alphabetical, true)]
-    [InlineData(Operation.DirectoryLocality, false)]
-    [InlineData(Operation.DirectoryLocality, true)]
-    public void NearlyFullVolumeWithBarriersOrdersEveryFileWithoutGrowingFragmentation(Operation operation, bool scatteredSources)
+    [InlineData(Operation.Alphabetical, false, false)]
+    [InlineData(Operation.Alphabetical, true, false)]
+    [InlineData(Operation.Alphabetical, false, true)]
+    [InlineData(Operation.Alphabetical, true, true)]
+    [InlineData(Operation.DirectoryLocality, false, false)]
+    [InlineData(Operation.DirectoryLocality, true, true)]
+    public void NearlyFullVolumeWithBarriersOrdersEveryFileWithoutGrowingFragmentation(Operation operation, bool scatteredSources, bool failures)
     {
         for (int seed = 0; seed < 40; seed++)
         {
@@ -214,7 +216,8 @@ public sealed class RelocationPlanningTests
                 { FileId = (ulong)index + 32, Path = $"V:\\{index % 7}\\{index + 32:00000}.bin" }).ToArray());
             foreach (int barrier in barriers) BitmapOperations.SetRange(layout.Bitmap, barrier, 1, true);
             int fragmentedBefore = layout.Files.Count(file => file.Extents.Length > 1);
-            Execute(layout, operation);
+            var denied = layout.Files.Where((_, index) => failures && index % 29 == 3).Select(file => file.FileId).ToHashSet();
+            ExecuteDenying(layout, operation, denied);
             int fragmentedAfter = layout.Files.Count(file => file.Extents.Length > 1);
             // Every stream receives a placement. Only streams left without any contiguous
             // range after ordering stay split, and none becomes more fragmented.
@@ -229,6 +232,34 @@ public sealed class RelocationPlanningTests
                 else merged.Add(extent);
             return merged.ToArray();
         }
+    }
+
+    // Mirrors JobExecutor for moves the filesystem refuses before submission (access denied, in use).
+    private static void ExecuteDenying(VolumeLayout layout, Operation operation, IReadOnlySet<ulong> denied)
+    {
+        var planner = new LayoutPlanner();
+        using var session = new PlanningSession();
+        for (int window = 0; window < 10000; window++)
+        {
+            var plan = planner.Plan(layout, Request(operation), session: session);
+            if (plan.Moves.Length == 0) return;
+            bool failed = false;
+            foreach (var move in plan.Moves)
+            {
+                var file = layout.Files[move.FileIndex];
+                if (session.BlockedFiles.Contains(file.FileId)) continue;
+                if (denied.Contains(file.FileId))
+                {
+                    session.MoveRejected(move); session.BlockFile(file.FileId); failed = true;
+                    layout.Files[move.FileIndex] = file with { Flags = file.Flags | StreamFlags.Excluded };
+                    continue;
+                }
+                LayoutMutation.Apply(layout, move);
+                session.MoveVerified(move);
+            }
+            if (failed) session.InvalidateAllocationPlan(operation);
+        }
+        Assert.Fail("Relocation failed to converge.");
     }
 
     private static List<PlannedMove> Execute(VolumeLayout layout, Operation operation)
