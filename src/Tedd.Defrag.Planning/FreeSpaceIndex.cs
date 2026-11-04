@@ -129,6 +129,53 @@ public sealed class FreeSpaceIndex : IDisposable
         Add(start, length);
     }
     public long FindFirstFit(long length, long before = long.MaxValue, long after = 0) => Find(_root, length, before, after);
+    /// <summary>Start of the largest free run inside [after, before), clipped to those bounds, or -1.</summary>
+    public long FindLargest(long before, long after, out long length)
+    {
+        long start = -1; length = 0;
+        LargestWithin(_root, before, after, ref start, ref length);
+        return start;
+    }
+    private void LargestWithin(int n, long before, long after, ref long bestStart, ref long bestLength)
+    {
+        // Only a subtree whose longest run beats the best so far can improve it.
+        if (n == 0 || _nodes[n].Max <= bestLength) return;
+        var node = _nodes[n];
+        long start = Math.Max(after, node.Start), end = Math.Min(before, node.Start + node.Length);
+        if (end - start > bestLength) { bestStart = start; bestLength = end - start; }
+        if (node.Start > after) LargestWithin(node.Left, before, after, ref bestStart, ref bestLength);
+        if (node.Start < before) LargestWithin(node.Right, before, after, ref bestStart, ref bestLength);
+    }
+    /// <summary>Start of the smallest free run of at least <paramref name="length"/> inside [after, before), or -1.</summary>
+    public long FindBestFit(long length, long before = long.MaxValue, long after = 0, Func<long, long, bool>? accept = null)
+    {
+        long start = -1, best = long.MaxValue;
+        BestFit(_root, length, before, after, accept, ref start, ref best);
+        return start;
+    }
+    private void BestFit(int n, long length, long before, long after, Func<long, long, bool>? accept, ref long bestStart, ref long bestLength)
+    {
+        if (n == 0 || _nodes[n].Max < length || bestLength == length) return;
+        var node = _nodes[n];
+        long start = Math.Max(after, node.Start), available = Math.Min(before, node.Start + node.Length) - start;
+        if (available >= length && available < bestLength && (accept == null || accept(start, available))) { bestStart = start; bestLength = available; }
+        if (node.Start > after) BestFit(node.Left, length, before, after, accept, ref bestStart, ref bestLength);
+        if (node.Start < before) BestFit(node.Right, length, before, after, accept, ref bestStart, ref bestLength);
+    }
+    public long FindLastFit(long length, long before = long.MaxValue, long after = 0) => FindLast(_root, length, before, after);
+    private long FindLast(int n, long length, long before, long after)
+    {
+        if (n == 0 || length <= 0 || _nodes[n].Max < length) return -1;
+        var node = _nodes[n];
+        if (node.Start >= before) return FindLast(node.Left, length, before, after);
+        if (node.Start + node.Length <= after) return FindLast(node.Right, length, before, after);
+        long candidate = FindLast(node.Right, length, before, after);
+        if (candidate >= 0) return candidate;
+        // The start of the highest run that fits, so that the whole run remains available.
+        long start = Math.Max(after, node.Start);
+        if (start <= Math.Min(before, node.Start + node.Length) - length) return start;
+        return FindLast(node.Left, length, before, after);
+    }
     private long Find(int n, long length, long before, long after)
     {
         if (n == 0 || length <= 0 || _nodes[n].Max < length) return -1;

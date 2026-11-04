@@ -6,9 +6,11 @@ namespace Tedd.Defrag.Planning;
 internal sealed class RelocationPlanningState
 {
     private sealed record Piece(int File, long Vcn, long Source, long Target, long Length);
+    private enum Displacement { Moved, Pinned, NoScratch, ShiftInstead }
     private static readonly IComparer<Piece> ByTarget = Comparer<Piece>.Create((a, b) => a.Target.CompareTo(b.Target));
     private static readonly IComparer<Piece> BySource = Comparer<Piece>.Create((a, b) => a.Source.CompareTo(b.Source));
-    private readonly SortedSet<Piece> pending = new(ByTarget), sources = new(BySource), ready = new(ByTarget);
+    private readonly SortedSet<Piece> pending = new(ByTarget), sources = new(BySource), vacating = new(BySource), ready = new(ByTarget);
+    private readonly HashSet<Piece> arrived = [];
     private readonly long[] targets, lengths;
     private int[] order;
     private readonly int[] supporting;
@@ -18,7 +20,6 @@ internal sealed class RelocationPlanningState
     private readonly FileLayout[] files;
     private readonly Action checkpoint;
     private FreeSpaceIndex free;
-    private readonly long targetEnd;
     private int workSinceCheckpoint;
     public bool AllocationInvalid { get; set; }
 
@@ -58,7 +59,6 @@ internal sealed class RelocationPlanningState
         // A file without a placement stays where it is, so its clusters cannot be
         // another file's goal. Pin such files and re-plan until no goal overlaps them.
         var pinned = new HashSet<int>();
-        long cursor;
         while (true)
         {
             var unplaced = PlanPlacements();
@@ -69,7 +69,6 @@ internal sealed class RelocationPlanningState
                 foreach (var extent in files[index].Extents) BitmapOperations.SetRange(domain, extent.Lcn, extent.Length, true);
             }
         }
-        targetEnd = cursor;
         goalsByAddress = order.Where(index => targets[index] >= 0)
             .SelectMany(index => Goal(index)).Select(goal => new ClusterRange(goal.Lcn, goal.Length)).OrderBy(range => range.Start).ToArray();
         supporting = defragRequest == null ? [] : eligible.Where(index => targets[index] < 0 && !pinned.Contains(index)).ToArray();
@@ -81,7 +80,7 @@ internal sealed class RelocationPlanningState
             Array.Fill(targets, -1);
             constrained.Clear(); scattered.Clear();
             order = candidates;
-            cursor = 0;
+            long cursor = 0;
             var unplaced = new List<int>();
             using var placements = new FreeSpaceIndex(BitmapOperations.FreeRanges(domain, layout.TotalClusters, progress: _ => checkpoint()));
             if (previous != null)
@@ -257,53 +256,195 @@ internal sealed class RelocationPlanningState
     {
         var moves = new List<PlannedMove>(Math.Min(maximumMoves, pending.Count));
         long clusters = 0;
-        while (moves.Count < maximumMoves && budget > 0)
+        vacating.Clear(); arrived.Clear();
+        if (free.Largest == 0)
+        {
+            foreach (var item in pending) constrained.Add(item.File);
+            pending.Clear(); ready.Clear();
+        }
+        // Free space below the lowest pending goal belongs to no goal: a stream displaced
+        // there is never displaced again.
+        long front = pending.Count == 0 ? 0 : pending.Min!.Target;
+        // Goal ranges that verified moves have cleared are filled first, wherever they lie.
+        foreach (var piece in ready.ToArray())
+        {
+            if (moves.Count >= maximumMoves || budget <= 0) break;
+            CheckWork();
+            if (!pending.Contains(piece)) continue;
+            if (constrained.Contains(piece.File)) { Withdraw(piece); continue; }
+            if (free.AvailableFrom(piece.Target) >= piece.Length) Fill(piece, piece.Target, piece.Length);
+        }
+        ready.Clear();
+        // Sweep the remaining goals in address order: clear each range, then fill it. A run
+        // of goals that yield nothing ends the batch, but an empty batch scans every goal.
+        long after = 0;
+        int idle = 0;
+        bool exhausted = false, scanned = false;
+        while (moves.Count < maximumMoves && budget > 0 && !exhausted && (moves.Count == 0 || idle < 64))
         {
             CheckWork();
-            if (ready.Count == 0)
-            {
-                // Source reuse is allowed only after the preceding batch has completed.
-                if (moves.Count > 0 || pending.Count == 0) break;
-                var cycle = FindCycle();
-                if (cycle == null) continue;
-                var (piece, source, overlap) = cycle.Value;
-                bool supportingMove = piece.Target < 0;
-                long scratch = free.FindFirstFit(1, after: targetEnd);
-                long scratchLength = scratch < 0 ? 0 : free.AvailableFrom(scratch);
-                if (scratch < 0 && supportingMove) (scratch, scratchLength) = SupportingDestination();
-                if (scratch < 0) scratch = free.FindFirstFit(1);
-                if (scratch < 0 || supportingMove && scratchLength == 0)
-                {
-                    if (supportingMove)
-                    {
-                        // No permanent room for this blocker. Retire the dependent goal.
-                        var dependent = Predecessor(pending, source);
-                        if (dependent != null) { constrained.Add(dependent.File); Withdraw(dependent); }
-                    }
-                    else
-                    {
-                        foreach (var item in pending) constrained.Add(item.File);
-                        pending.Clear(); sources.Clear(); ready.Clear();
-                    }
-                    continue;
-                }
-                long offset = source - piece.Source;
-                long size = Math.Min(Math.Min(chunk, budget), Math.Min(piece.Length - offset,
-                    supportingMove ? scratchLength : free.AvailableFrom(scratch)));
-                size = Math.Min(size, overlap);
-                Emit(piece, offset, scratch, size, staging: true);
-                break; // The newly freed source must be verified before any dependent move.
-            }
-            var next = ready.Min!; ready.Remove(next);
-            if (constrained.Contains(next.File)) { Withdraw(next); continue; }
-            long target = free.FindFirstFit(1, next.Target + next.Length, next.Target);
-            if (target < 0) continue;
-            long offsetInPiece = target - next.Target;
-            long count = Math.Min(Math.Min(chunk, budget), Math.Min(next.Length - offsetInPiece, free.AvailableFrom(target)));
-            Emit(next, offsetInPiece, target, count, staging: false);
+            var piece = pending.GetViewBetween(Key(after), Key(long.MaxValue)).Min;
+            if (piece == null) { scanned = true; break; }
+            after = piece.Target + piece.Length;
+            if (constrained.Contains(piece.File)) { Withdraw(piece); continue; }
+            int before = moves.Count;
+            Advance(piece);
+            idle = moves.Count > before ? 0 : idle + 1;
+        }
+        if (moves.Count == 0 && scanned && budget > 0)
+        {
+            // Nothing can move while goals remain: their space is unreachable.
+            foreach (var item in pending) constrained.Add(item.File);
+            pending.Clear(); ready.Clear();
         }
         return new(moves.ToArray(), clusters, order.Length, constrained.Count,
-            "Fixed final placements; direct moves precede cycle staging. Source ranges are reused after successful execution.");
+            "Fixed final placements; cleared goal ranges are filled first, then a sweep in goal order clears the next ranges. Displaced extents go to their own goal when it is free, otherwise beyond it.");
+
+        void Fill(Piece piece, long at, long length)
+        {
+            for (long offset = at - piece.Target; length > 0 && moves.Count < maximumMoves && budget > 0;)
+            {
+                long count = Math.Min(Math.Min(chunk, budget), length);
+                Emit(piece, offset, piece.Target + offset, count, staging: false);
+                piece = new(piece.File, piece.Vcn + offset + count, piece.Source + offset + count, piece.Target + offset + count, piece.Length - offset - count);
+                offset = 0; length -= count;
+            }
+        }
+
+        // Clears the occupants of one goal range and fills whatever part of it is free.
+        void Advance(Piece goal)
+        {
+            long start = goal.Target, end = goal.Target + goal.Length;
+            var occupants = new List<Piece>();
+            if (start > 0)
+            {
+                var head = Predecessor(sources, start - 1);
+                if (head != null && head.Source + head.Length > start) occupants.Add(head);
+            }
+            foreach (var piece in sources.GetViewBetween(Key(start), Key(end - 1))) occupants.Add(piece);
+            // Every cluster of the range is free, owned by a registered extent, or being
+            // vacated by a move of this batch. Anything else is a barrier the plan cannot clear.
+            long covered = start;
+            bool waiting = false;
+            foreach (var piece in occupants)
+            {
+                if (piece.Source > covered && !Gap(covered, piece.Source)) return;
+                covered = Math.Max(covered, piece.Source + piece.Length);
+            }
+            if (covered < end && !Gap(covered, end)) return;
+            bool stuck = false;
+            foreach (var piece in occupants)
+            {
+                if (moves.Count >= maximumMoves || budget <= 0) return;
+                // A piece displaced into this range earlier in the batch moves on in the next one.
+                if (arrived.Contains(piece)) { waiting = true; continue; }
+                // The whole piece moves, not only the overlap: the rest lies in a later goal
+                // range and would be displaced anyway, and a split piece costs a move per part.
+                switch (Displace(piece, goal))
+                {
+                    case Displacement.Pinned: return;
+                    case Displacement.ShiftInstead: stuck = true; break;
+                    case Displacement.NoScratch:
+                        // Moves already in this batch free space once verified; small fills
+                        // now would only split streams. Only an empty batch must make do.
+                        if (moves.Count > 0) { exhausted = true; return; }
+                        stuck = true; break;
+                }
+            }
+            // Fill the free part of the range. A small run waits for the clearing moves
+            // unless nothing else can proceed, so that filling stays in whole chunks.
+            for (long at = free.FindFirstFit(1, end, start); at >= 0 && moves.Count < maximumMoves && budget > 0; at = free.FindFirstFit(1, end, at))
+            {
+                CheckWork();
+                var piece = Predecessor(pending, at);
+                if (piece == null || piece.File != goal.File || piece.Target + piece.Length <= at) break;
+                long run = Math.Min(free.AvailableFrom(at), piece.Target + piece.Length - at);
+                if (run < Math.Min(chunk, piece.Target + piece.Length - at) && !stuck && (occupants.Count > 0 || waiting)) break;
+                Fill(piece, at, run);
+                at += run;
+                if (at >= end) break;
+            }
+
+            bool Gap(long from, long to)
+            {
+                if (free.AvailableFrom(from) >= to - from) return true;
+                var inFlight = Predecessor(vacating, to - 1);
+                if (inFlight != null && inFlight.Source + inFlight.Length > from) { waiting = true; return true; }
+                // A retired, failed or externally changed file pins an originally movable
+                // target. Retire the whole goal; moving its other pieces would only fragment it.
+                constrained.Add(goal.File);
+                Withdraw(goal);
+                return false;
+            }
+        }
+
+        // Moves an occupant out of a goal range: to its own goal when that is free, to a
+        // permanent place for a blocker, otherwise to scratch space.
+        Displacement Displace(Piece piece, Piece goal)
+        {
+            long offset = 0, remaining = piece.Length;
+            while (remaining > 0 && moves.Count < maximumMoves && budget > 0)
+            {
+                CheckWork();
+                long size = Math.Min(Math.Min(chunk, budget), remaining);
+                long destination; bool final = false;
+                if (piece.Target >= 0 && Math.Min(free.AvailableFrom(piece.Target + offset), size) == size)
+                { destination = piece.Target + offset; final = true; }
+                else if (piece.Target < 0)
+                {
+                    (destination, long room) = SupportingDestination();
+                    if (destination < 0 || room == 0)
+                    {
+                        // No permanent room for this blocker. Retire the dependent goal.
+                        constrained.Add(goal.File); Withdraw(goal);
+                        return Displacement.Pinned;
+                    }
+                    size = Math.Min(size, room);
+                }
+                else
+                {
+                    destination = Scratch(piece, size, goal.Target, goal.Target + goal.Length, out long room);
+                    if (destination < 0) return Displacement.NoScratch;
+                    // Shifting a stream within its own range moves only the free run each
+                    // batch; take scratch only where it allows a larger move than that.
+                    if (piece.File == goal.File && room <= free.AvailableFrom(goal.Target) + free.AvailableFrom(piece.Source + piece.Length)) return Displacement.ShiftInstead;
+                    size = Math.Min(size, room);
+                }
+                Emit(piece, offset, destination, size, staging: !final);
+                piece = new(piece.File, piece.Vcn + offset + size, piece.Source + offset + size, piece.Target < 0 ? -1 : piece.Target + offset + size, piece.Length - offset - size);
+                offset = 0; remaining -= size;
+            }
+            return Displacement.Moved;
+        }
+
+        // Scratch beyond the occupant's own goal, or below the front, is never displaced
+        // again; any other run ahead is displaced again when the sweep reaches it. Space
+        // between the front and the current range is never used: the sweep has just
+        // cleared it. A whole placement in a later region is preferred to a split one in
+        // an earlier region; the smallest run that holds the piece keeps large runs for
+        // large pieces, and a split takes the largest run available.
+        long Scratch(Piece piece, long size, long rangeStart, long rangeEnd, out long room)
+        {
+            long goalEnd = piece.Target + piece.Length, beyond = Math.Max(goalEnd, rangeEnd);
+            Span<(long Before, long After)> regions = [(long.MaxValue, beyond), (front, 0), (long.MaxValue, rangeEnd)];
+            long found = free.FindBestFit(size, after: beyond);
+            if (found < 0) found = free.FindBestFit(size, front);
+            // Free space that no pending goal claims, such as a gap before a barrier, is
+            // permanent scratch wherever it lies.
+            if (found < 0) found = free.FindBestFit(size, rangeEnd, front, (start, _) => !Claimed(start, size));
+            // Ahead of the current range the farthest run keeps the piece out of the
+            // sweep's way for as long as possible, so that its own goal is reached first.
+            if (found < 0) found = free.FindLastFit(size, after: rangeEnd);
+            if (found >= 0) { room = size; return found; }
+            long best = -1, bestRoom = 0;
+            foreach (var (before, after) in regions)
+            {
+                long largest = free.FindLargest(before, after, out long available);
+                if (largest >= 0 && available > bestRoom) { best = largest; bestRoom = available; }
+            }
+            room = bestRoom;
+            return best;
+        }
 
         void Emit(Piece piece, long offset, long destination, long count, bool staging)
         {
@@ -312,10 +453,23 @@ internal sealed class RelocationPlanningState
             if (offset > 0) Add(piece with { Length = offset });
             if (offset + count < piece.Length) Add(new(piece.File, piece.Vcn + offset + count,
                 piece.Source + offset + count, piece.Target < 0 ? -1 : piece.Target + offset + count, piece.Length - offset - count));
-            if (staging && piece.Target >= 0) Add(new(piece.File, piece.Vcn + offset, destination, piece.Target + offset, count));
+            if (staging && piece.Target >= 0)
+            {
+                var displaced = new Piece(piece.File, piece.Vcn + offset, destination, piece.Target + offset, count);
+                Add(displaced); arrived.Add(displaced);
+            }
+            if (!vacating.Add(new(piece.File, piece.Vcn + offset, piece.Source + offset, -1, count))) throw new InvalidOperationException("Relocation sources overlap.");
             moves.Add(new(files[piece.File].FileId, piece.File, piece.Vcn + offset, piece.Source + offset, destination, count));
             clusters += count; budget -= count;
         }
+    }
+
+    // Verified moves free their sources; goals over that space are filled before the sweep continues.
+    public void SpaceReleased(long start, long length)
+    {
+        var predecessor = Predecessor(pending, start);
+        if (predecessor != null && predecessor.Target + predecessor.Length > start) ready.Add(predecessor);
+        foreach (var piece in pending.GetViewBetween(Key(start), Key(start + length - 1))) ready.Add(piece);
     }
 
     private (long Start, long Length) SupportingDestination()
@@ -333,39 +487,11 @@ internal sealed class RelocationPlanningState
         return (tail, tail < 0 ? 0 : free.AvailableFrom(tail));
     }
 
-    private (Piece Piece, long Source, long Length)? FindCycle()
+    // Whether a pending goal covers any part of [start, start + length).
+    private bool Claimed(long start, long length)
     {
-        var path = new List<(Piece Piece, long Source, long Length)>();
-        var visited = new Dictionary<Piece, int>();
-        var current = pending.Min!;
-        if (constrained.Contains(current.File)) { Withdraw(current); return null; }
-        while (true)
-        {
-            CheckWork();
-            visited[current] = path.Count;
-            var owner = Predecessor(sources, current.Target);
-            if (owner == null || current.Target >= owner.Source + owner.Length || constrained.Contains(owner.File))
-            {
-                // A failed, retired or externally changed file can pin an originally movable
-                // target. Retire the whole goal; moving its other pieces would only fragment it.
-                constrained.Add(current.File);
-                Withdraw(current);
-                return null;
-            }
-            long overlap = Math.Min(owner.Source + owner.Length, current.Target + current.Length) - current.Target;
-            if (owner.Target < 0) return (owner, current.Target, overlap);
-            path.Add((owner, current.Target, overlap));
-            if (visited.TryGetValue(owner, out int cycleStart))
-                return path.Skip(cycleStart).MinBy(item => item.Length);
-            current = owner;
-        }
-    }
-
-    public void SpaceReleased(long start, long length)
-    {
-        var predecessor = Predecessor(pending, start);
-        if (predecessor != null && predecessor.Target + predecessor.Length > start) ready.Add(predecessor);
-        foreach (var piece in pending.GetViewBetween(Key(start), Key(start + length - 1))) ready.Add(piece);
+        var before = Predecessor(pending, start);
+        return before != null && before.Target + before.Length > start || pending.GetViewBetween(Key(start), Key(start + length - 1)).Min != null;
     }
 
     private static Piece Key(long address) => new(0, 0, address, address, 0);
@@ -380,11 +506,10 @@ internal sealed class RelocationPlanningState
         if (!sources.Add(piece)) throw new InvalidOperationException("Relocation sources overlap.");
         if (piece.Target < 0) return;
         if (!pending.Add(piece)) throw new InvalidOperationException("Relocation targets overlap.");
-        if (free.FindFirstFit(1, piece.Target + piece.Length, piece.Target) >= 0) ready.Add(piece);
     }
     private void Remove(Piece piece) { pending.Remove(piece); sources.Remove(piece); ready.Remove(piece); }
     // A retired file keeps its sources registered: they stay allocated and pin dependent goals.
-    // Its remaining pieces are withdrawn lazily when the frontier reaches them.
+    // Its remaining pieces are withdrawn lazily when the sweep reaches them.
     private void Withdraw(Piece piece) { pending.Remove(piece); ready.Remove(piece); }
 
     public Dictionary<(ulong Id, string Stream), ClusterRange> CaptureGoals()
