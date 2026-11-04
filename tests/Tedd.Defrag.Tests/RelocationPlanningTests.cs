@@ -183,6 +183,54 @@ public sealed class RelocationPlanningTests
         Assert.All(moves, move => Assert.NotEqual(0, move.DestinationLcn));
     }
 
+    [Theory]
+    [InlineData(Operation.Alphabetical, false)]
+    [InlineData(Operation.Alphabetical, true)]
+    [InlineData(Operation.DirectoryLocality, false)]
+    [InlineData(Operation.DirectoryLocality, true)]
+    public void NearlyFullVolumeWithBarriersOrdersEveryFileWithoutGrowingFragmentation(Operation operation, bool scatteredSources)
+    {
+        for (int seed = 0; seed < 40; seed++)
+        {
+            var random = new Random(seed);
+            const int clusters = 600;
+            // Immovable allocation splits the placement domain into uneven gaps. Files that
+            // do not fit the ordered cursor once claimed clusters that stayed allocated,
+            // and the retired goals cascaded until the plan stopped.
+            var barriers = Enumerable.Range(0, clusters).Where(_ => random.Next(12) == 0).ToHashSet();
+            var open = Enumerable.Range(0, clusters).Where(lcn => !barriers.Contains(lcn)).ToList();
+            if (scatteredSources) open = open.OrderBy(_ => random.Next()).ToList();
+            int free = Math.Max(4, open.Count / 25), next = 0;
+            var files = new List<FileLayout>();
+            while (open.Count - next > free + 8)
+            {
+                int size = 1 + random.Next(8);
+                var extents = new List<Extent>();
+                for (int vcn = 0; vcn < size; vcn++) extents.Add(new(vcn, open[next++], 1));
+                files.Add(File(0, RawMerge(extents)));
+            }
+            // Physical order differs from name order.
+            var layout = Layout(clusters, files.OrderBy(_ => random.Next()).Select((file, index) => file with
+                { FileId = (ulong)index + 32, Path = $"V:\\{index % 7}\\{index + 32:00000}.bin" }).ToArray());
+            foreach (int barrier in barriers) BitmapOperations.SetRange(layout.Bitmap, barrier, 1, true);
+            int fragmentedBefore = layout.Files.Count(file => file.Extents.Length > 1);
+            Execute(layout, operation);
+            int fragmentedAfter = layout.Files.Count(file => file.Extents.Length > 1);
+            // Every stream receives a placement. Only streams left without any contiguous
+            // range after ordering stay split, and none becomes more fragmented.
+            Assert.True(fragmentedAfter <= fragmentedBefore / 2, $"seed {seed}: {fragmentedAfter} of {fragmentedBefore} fragmented streams remain");
+        }
+
+        static Extent[] RawMerge(List<Extent> extents)
+        {
+            var merged = new List<Extent>();
+            foreach (var extent in extents)
+                if (merged.Count > 0 && merged[^1].Lcn + merged[^1].Length == extent.Lcn) merged[^1] = merged[^1] with { Length = merged[^1].Length + extent.Length };
+                else merged.Add(extent);
+            return merged.ToArray();
+        }
+    }
+
     private static List<PlannedMove> Execute(VolumeLayout layout, Operation operation)
     {
         var planner = new LayoutPlanner();
