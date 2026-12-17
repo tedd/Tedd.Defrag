@@ -18,7 +18,7 @@ namespace Tedd.Defrag.Desktop;
 /// <summary>
 /// GPU-accelerated Win2D (Direct2D/Direct3D 11) disk map renderer featuring Linear, Hilbert, and Radial Platter
 /// modes, micro-beveled tile shaders, real Gaussian GPU bloom, animated Bézier relocation arcs with comet sparks,
-/// radar scan-head sweep, extent-link connectors, and a glassmorphic floating HUD tooltip.
+/// extent-link connectors, and a glassmorphic floating HUD tooltip.
 /// </summary>
 public sealed class GpuDiskMapRenderer : IDisposable
 {
@@ -317,10 +317,10 @@ public sealed class GpuDiskMapRenderer : IDisposable
                 break;
         }
 
-        // Pass 2: Offscreen GPU Bloom pass (glowing active cells, scan sweep, relocation arcs, extent links, hover halo)
+        // Pass 2: Offscreen GPU Bloom pass (glowing active cells, relocation arcs, extent links, hover halo)
         DrawBloomAndEffects(sender, ds, count);
 
-        // Pass 3: Crisp foreground vectors (selection borders, highlighted extents, actuator arm, HUD tooltip)
+        // Pass 3: Crisp foreground vectors (selection borders, highlighted extents, HUD tooltip)
         DrawForegroundOverlays(ds, count);
         DrawFloatingHud(ds, count);
     }
@@ -537,7 +537,6 @@ public sealed class GpuDiskMapRenderer : IDisposable
         }
 
         bool hasEffects = hasHeat ||
-                          Animation.IsScanning ||
                           Animation.Arcs.Count > 0 ||
                           Animation.Ripples.Count > 0 ||
                           _highlightedCells.Count > 0 ||
@@ -575,19 +574,15 @@ public sealed class GpuDiskMapRenderer : IDisposable
                 }
             }
 
-            // 2. Radar / Scan-head sweep beam
-            if (Animation.IsScanning)
-                DrawScanSweep(bds, isBloomPass: true);
-
-            // 3. Relocation Bézier arcs + arrival ripples
+            // 2. Relocation Bézier arcs + arrival ripples
             DrawRelocationArcs(bds, isBloomPass: true);
             DrawArrivalRipples(bds, isBloomPass: true);
 
-            // 4. Extent-link connector arcs for highlighted file
+            // 3. Extent-link connector arcs for highlighted file
             if (_highlightedCells.Count > 1)
                 DrawExtentLinks(bds, isBloomPass: true);
 
-            // 5. Hover spotlight glow
+            // 4. Hover spotlight glow
             if (Animation.HoverAlpha > 0.02f && _hoveredCell >= 0)
             {
                 var hcol = IsDark
@@ -614,9 +609,6 @@ public sealed class GpuDiskMapRenderer : IDisposable
 
     private void DrawForegroundOverlays(CanvasDrawingSession ds, int count)
     {
-        if (Animation.IsScanning)
-            DrawScanSweep(ds, isBloomPass: false);
-
         if (_highlightedCells.Count > 1)
             DrawExtentLinks(ds, isBloomPass: false);
 
@@ -678,44 +670,6 @@ public sealed class GpuDiskMapRenderer : IDisposable
                 ds.DrawRoundedRectangle(r, 2f, 2f, ringCol, 1.8f);
             }
         }
-
-        // Radial Platter animated actuator arm
-        if (ViewMode == MapViewMode.Radial && _radial.RingCount > 0)
-            DrawRadialActuatorArm(ds);
-    }
-
-    private void DrawScanSweep(CanvasDrawingSession ds, bool isBloomPass)
-    {
-        var rect = MapRect();
-        var beamColor = IsDark ? WinColor.FromArgb(220, 64, 232, 255) : WinColor.FromArgb(180, 11, 148, 210);
-
-        if (ViewMode == MapViewMode.Radial && _radial.RingCount > 0)
-        {
-            float angle = -MathF.PI * 0.5f + (Animation.Elapsed * 1.9f) % MathF.Tau;
-            var center = new Vector2(_radial.CenterX, _radial.CenterY);
-            var tip = new Vector2(center.X + MathF.Cos(angle) * _radial.OuterRadius,
-                                  center.Y + MathF.Sin(angle) * _radial.OuterRadius);
-            ds.DrawLine(center, tip, beamColor, isBloomPass ? 5f : 1.8f);
-            return;
-        }
-
-        // Sweeping radar frontier across Linear or Hilbert viewport
-        float frontier = Animation.ScanFrontier > 0.01f && Animation.ScanFrontier < 0.99f
-            ? Animation.ScanFrontier
-            : (Animation.Elapsed * 0.35f) % 1f;
-        float x = (float)rect.Left + frontier * (float)rect.Width;
-        float trailW = MathF.Min(72f, (float)rect.Width * 0.14f);
-
-        using var trailBrush = new CanvasLinearGradientBrush(ds,
-            WinColor.FromArgb(0, beamColor.R, beamColor.G, beamColor.B),
-            WinColor.FromArgb(isBloomPass ? (byte)140 : (byte)85, beamColor.R, beamColor.G, beamColor.B))
-        {
-            StartPoint = new Vector2(x - trailW, (float)rect.Top),
-            EndPoint = new Vector2(x, (float)rect.Top)
-        };
-        ds.FillRectangle(MathF.Max((float)rect.Left, x - trailW), (float)rect.Top,
-            MathF.Min(trailW, x - (float)rect.Left), (float)rect.Height, trailBrush);
-        ds.DrawLine(x, (float)rect.Top, x, (float)rect.Bottom, beamColor, isBloomPass ? 4f : 1.6f);
     }
 
     private void DrawRelocationArcs(CanvasDrawingSession ds, bool isBloomPass)
@@ -809,49 +763,6 @@ public sealed class GpuDiskMapRenderer : IDisposable
             }
             prev = next;
         }
-    }
-
-    private void DrawRadialActuatorArm(CanvasDrawingSession ds)
-    {
-        var center = new Vector2(_radial.CenterX, _radial.CenterY);
-        float pivotDist = _radial.OuterRadius + 24f;
-        var pivot = new Vector2(center.X + pivotDist * 0.85f, center.Y + pivotDist * 0.52f);
-        // Clamp pivot inside canvas gracefully
-        pivot.X = MathF.Min(_width - 14f, pivot.X);
-        pivot.Y = MathF.Min(_height - 14f, pivot.Y);
-
-        float targetRadius = _radial.InnerRadius + Animation.ActuatorRadiusRatio * (_radial.OuterRadius - _radial.InnerRadius);
-        float angle = Animation.IsScanning
-            ? -MathF.PI * 0.5f + (Animation.Elapsed * 1.9f) % MathF.Tau
-            : Animation.ActuatorAngle;
-
-        // Place head tip on the right-hand side of the platter near the target ring
-        float headAngle = MathF.Sin(angle) * 0.55f;
-        var tip = new Vector2(center.X + MathF.Cos(headAngle) * targetRadius,
-                              center.Y + MathF.Sin(headAngle) * targetRadius);
-
-        // Metallic arm body
-        var armShadow = WinColor.FromArgb(95, 0, 0, 0);
-        ds.DrawLine(pivot + new Vector2(2f, 3f), tip + new Vector2(2f, 3f), armShadow, 5f);
-
-        var armLight = IsDark ? WinColor.FromArgb(225, 168, 195, 218) : WinColor.FromArgb(225, 86, 108, 126);
-        var armDark = IsDark ? WinColor.FromArgb(225, 78, 102, 124) : WinColor.FromArgb(225, 48, 66, 82);
-        using (var armBrush = new CanvasLinearGradientBrush(ds, armLight, armDark) { StartPoint = pivot, EndPoint = tip })
-        {
-            ds.DrawLine(pivot, tip, armBrush, 4f);
-        }
-
-        // Pivot bearing
-        ds.FillCircle(pivot, 8.5f, armDark);
-        ds.DrawCircle(pivot, 8.5f, armLight, 1.5f);
-        ds.FillCircle(pivot, 3f, armLight);
-
-        // Glowing read/write laser tip
-        var tipCol = Animation.HasActiveJob
-            ? ArgbToColor(Palette.Moving)
-            : (IsDark ? WinColor.FromArgb(230, 88, 224, 255) : WinColor.FromArgb(230, 14, 140, 210));
-        ds.FillCircle(tip, 4f, tipCol);
-        ds.FillCircle(tip, 1.8f, WinColor.FromArgb(255, 255, 255, 255));
     }
 
     private void DrawFloatingHud(CanvasDrawingSession ds, int count)

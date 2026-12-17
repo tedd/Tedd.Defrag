@@ -538,6 +538,8 @@ public partial class MainPage : ContentPage
         ModeBadge.Text = volume?.FileSystem.ToUpperInvariant() ?? "NO VOLUME";
         VolumeTitle.Text = volume == null ? "No volume selected" : $"{volume.Root[..2]}  {volume.Label}";
         MapSubtitle.Text = volume == null ? "Connect a volume and refresh to begin." : $"{volume.FileSystem} · {volume.BytesPerCluster:N0}-byte clusters · awaiting analysis";
+        MapScanProgress.IsVisible = false;
+        MapScanProgress.Progress = 0;
         CompressionNotice.Text = volume == null || volume.FileSystem.Equals("NTFS", StringComparison.OrdinalIgnoreCase)
             ? "Compression targets are applied before the MFT is read and are available only on NTFS volumes."
             : $"{volume.Root} uses {volume.FileSystem}. Compression targets will be skipped; analysis and supported maintenance remain available.";
@@ -709,7 +711,10 @@ public partial class MainPage : ContentPage
         bool buildingMap = snapshot.ObservedAt == null && snapshot.Map != null;
         bool isScanning = snapshot.State == JobState.Scanning || (buildingMap && !snapshot.IsTerminal);
         bool isRunning = snapshot.State is JobState.Running or JobState.Planning;
-        _map.Animation.SetJobActivity(isScanning, isRunning, (float)Math.Clamp(snapshot.Progress, 0, 1));
+        double scanProgress = Math.Clamp(snapshot.Progress, 0, 1);
+        _map.Animation.SetJobActivity(isScanning, isRunning, (float)scanProgress);
+        MapScanProgress.IsVisible = isScanning;
+        MapScanProgress.Progress = isScanning ? scanProgress : 0;
         if (isScanning || isRunning) _scheduler.Wake();
         long totalClusters = snapshot.TotalClusters > 0 ? snapshot.TotalClusters :
             layout?.TotalClusters > 0 ? layout.TotalClusters : session.Cells.Sum(cell => cell.Clusters);
@@ -725,7 +730,7 @@ public partial class MainPage : ContentPage
             _ = LoadRegion(_map.StartCluster, _map.ClusterCount);
         }
         if (_volume != null && buildingMap)
-            MapSubtitle.Text = $"{_volume.FileSystem} · {_volume.BytesPerCluster:N0}-byte clusters · {(snapshot.IsTerminal ? "partial analysis" : "analyzing")} · classifications provisional";
+            MapSubtitle.Text = $"{_volume.FileSystem} · {_volume.BytesPerCluster:N0}-byte clusters · {(snapshot.IsTerminal ? "partial analysis" : $"analyzing {scanProgress:P0}")} · classifications provisional";
         else if (_volume != null && layout?.ObservedAt.HasValue == true)
             MapSubtitle.Text = $"{_volume.FileSystem} · {_volume.BytesPerCluster:N0}-byte clusters · observed {layout.ObservedAt.Value.ToLocalTime():HH:mm:ss}";
         if (layout?.TotalBytes > 0)

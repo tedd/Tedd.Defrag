@@ -3,8 +3,8 @@ using Tedd.Defrag.Core;
 namespace Tedd.Defrag.Visualization;
 
 /// <summary>
-/// Critically-damped / smooth spring scalar used for viewport pan/zoom,
-/// hover spotlight, and radial actuator arm motion.
+/// Critically-damped / smooth spring scalar used for viewport pan/zoom
+/// and hover spotlight motion.
 /// </summary>
 public struct SpringValue
 {
@@ -72,7 +72,7 @@ public struct ArrivalRipple
 
 /// <summary>
 /// Tracks smooth color transitions, per-cell heat-decay afterglow, animated move arcs,
-/// arrival ripples, scan-head sweep, and spring-eased UI elements.
+/// arrival ripples, and spring-eased UI elements.
 /// Reports <see cref="IsAnimating"/> = false once everything settles so the GPU can sleep at 0%.
 /// </summary>
 public sealed class MapAnimationState
@@ -96,9 +96,6 @@ public sealed class MapAnimationState
     private SpringValue _hoverAlpha = new(0f);
     private SpringValue _hoverX = new(0f);
     private SpringValue _hoverY = new(0f);
-    private SpringValue _actuatorRadius = new(0.5f);
-    private SpringValue _actuatorAngle = new(-MathF.PI * 0.5f);
-    private SpringValue _scanFrontier = new(0f);
 
     private int _cellCount;
     private bool _colorAnimating;
@@ -112,14 +109,11 @@ public sealed class MapAnimationState
     public float Elapsed => _elapsed;
     public bool IsScanning => _isScanning;
     public bool HasActiveJob => _hasActiveJob;
-    public float ScanFrontier => _scanFrontier.Value;
     public float OverviewStart => _overviewStart.Value;
     public float OverviewEnd => _overviewEnd.Value;
     public float HoverAlpha => _hoverAlpha.Value;
     public float HoverX => _hoverX.Value;
     public float HoverY => _hoverY.Value;
-    public float ActuatorRadiusRatio => _actuatorRadius.Value;
-    public float ActuatorAngle => _actuatorAngle.Value;
 
     public IReadOnlyList<RelocationArc> Arcs => _arcs;
     public IReadOnlyList<ArrivalRipple> Ripples => _ripples;
@@ -127,28 +121,21 @@ public sealed class MapAnimationState
     public ReadOnlySpan<float> Heat => _heat.AsSpan(0, _cellCount);
     public ReadOnlySpan<CellHeatKind> HeatKinds => _heatKind.AsSpan(0, _cellCount);
 
-    /// <summary>True whenever any visual transition, afterglow, arc, ripple, scan sweep, or spring is active.</summary>
+    /// <summary>True whenever any visual transition, afterglow, arc, ripple, or spring is active.</summary>
     public bool IsAnimating =>
         _colorAnimating ||
         _heatAnimating ||
-        _isScanning ||
         _arcs.Count > 0 ||
         _ripples.Count > 0 ||
         MathF.Abs(_overviewStart.Target - _overviewStart.Value) > 0.0005f ||
         MathF.Abs(_overviewEnd.Target - _overviewEnd.Value) > 0.0005f ||
         MathF.Abs(_hoverAlpha.Target - _hoverAlpha.Value) > 0.005f ||
-        (_hoverAlpha.Value > 0.01f && (MathF.Abs(_hoverX.Target - _hoverX.Value) > 0.5f || MathF.Abs(_hoverY.Target - _hoverY.Value) > 0.5f)) ||
-        MathF.Abs(_actuatorRadius.Target - _actuatorRadius.Value) > 0.001f ||
-        MathF.Abs(_actuatorAngle.Target - _actuatorAngle.Value) > 0.001f ||
-        MathF.Abs(_scanFrontier.Target - _scanFrontier.Value) > 0.001f;
+        (_hoverAlpha.Value > 0.01f && (MathF.Abs(_hoverX.Target - _hoverX.Value) > 0.5f || MathF.Abs(_hoverY.Target - _hoverY.Value) > 0.5f));
 
     public void SetJobActivity(bool isScanning, bool isRunning, float scanProgress)
     {
         _isScanning = isScanning;
         _hasActiveJob = isScanning || isRunning;
-        _scanFrontier.Target = Math.Clamp(scanProgress, 0f, 1f);
-        if (!isScanning && !isRunning)
-            _scanFrontier.Snap(0f);
     }
 
     public void SetOverviewRange(float startFraction, float endFraction, bool snap = false)
@@ -183,12 +170,6 @@ public sealed class MapAnimationState
                 _hoverY.Target = y;
             }
         }
-    }
-
-    public void SetActuatorTarget(float normalizedRadius, float angleRadians)
-    {
-        _actuatorRadius.Target = Math.Clamp(normalizedRadius, 0f, 1f);
-        _actuatorAngle.Target = angleRadians;
     }
 
     /// <summary>Resets all cell animation buffers (e.g., on volume change).</summary>
@@ -247,8 +228,6 @@ public sealed class MapAnimationState
         Span<int> movingCells = stackalloc int[16];
         Span<int> verifiedCells = stackalloc int[16];
         int movingCount = 0, verifiedCount = 0;
-        int knownCells = 0;
-        int lastActiveCell = -1;
 
         for (int i = 0; i < count; i++)
         {
@@ -276,7 +255,6 @@ public sealed class MapAnimationState
             byte isMoving = c.Moving > 0 ? (byte)1 : (byte)0;
             byte isVerified = c.Verified > 0 ? (byte)1 : (byte)0;
             byte isUnknown = c.Unknown > 0 ? (byte)1 : (byte)0;
-            if (isUnknown == 0) knownCells++;
 
             if (!snap)
             {
@@ -285,7 +263,6 @@ public sealed class MapAnimationState
                     _heat[i] = 1.0f;
                     _heatKind[i] = CellHeatKind.Moving;
                     _heatAnimating = true;
-                    lastActiveCell = i;
                     if (_prevMoving[i] == 0 && movingCount < movingCells.Length)
                         movingCells[movingCount++] = i;
                 }
@@ -294,7 +271,6 @@ public sealed class MapAnimationState
                     _heat[i] = 0.95f;
                     _heatKind[i] = CellHeatKind.Verified;
                     _heatAnimating = true;
-                    lastActiveCell = i;
                     if (verifiedCount < verifiedCells.Length)
                         verifiedCells[verifiedCount++] = i;
                     SpawnRipple(i, isVerified: true);
@@ -304,7 +280,6 @@ public sealed class MapAnimationState
                     _heat[i] = 0.7f;
                     _heatKind[i] = CellHeatKind.ScanResolve;
                     _heatAnimating = true;
-                    lastActiveCell = i;
                 }
             }
             else if (isMoving == 1)
@@ -312,19 +287,11 @@ public sealed class MapAnimationState
                 _heat[i] = 1.0f;
                 _heatKind[i] = CellHeatKind.Moving;
                 _heatAnimating = true;
-                lastActiveCell = i;
             }
 
             _prevMoving[i] = isMoving;
             _prevVerified[i] = isVerified;
             _prevUnknown[i] = isUnknown;
-        }
-
-        if (_isScanning && count > 0)
-        {
-            float knownRatio = (float)knownCells / count;
-            if (knownRatio > 0f && knownRatio < 1f)
-                _scanFrontier.Target = knownRatio;
         }
 
         // Pair newly moving / verified cells into graceful Bézier arcs.
@@ -340,14 +307,6 @@ public sealed class MapAnimationState
                     SpawnArc(src, dst, isVerified: verifiedCount > 0);
                 }
             }
-        }
-
-        // Update radial actuator arm target to follow the latest active cell.
-        if (lastActiveCell >= 0 && count > 0)
-        {
-            float ratio = (float)lastActiveCell / count;
-            _actuatorRadius.Target = ratio;
-            _actuatorAngle.Target = -MathF.PI * 0.5f + ((lastActiveCell * 0.6180339f) % 1f) * MathF.Tau;
         }
     }
 
@@ -493,9 +452,6 @@ public sealed class MapAnimationState
         _hoverAlpha.Step(dt, stiffness: 260f, damping: 28f, epsilon: 0.005f);
         _hoverX.Step(dt, stiffness: 320f, damping: 32f, epsilon: 0.5f);
         _hoverY.Step(dt, stiffness: 320f, damping: 32f, epsilon: 0.5f);
-        _actuatorRadius.Step(dt, stiffness: 90f, damping: 16f, epsilon: 0.001f);
-        _actuatorAngle.Step(dt, stiffness: 90f, damping: 16f, epsilon: 0.001f);
-        _scanFrontier.Step(dt, stiffness: 70f, damping: 16f, epsilon: 0.001f);
 
         return IsAnimating;
     }
