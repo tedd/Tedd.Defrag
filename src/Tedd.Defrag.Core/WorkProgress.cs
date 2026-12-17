@@ -30,6 +30,12 @@ public static class WorkerPolicy
         // Retained metadata dominates memory; reserve headroom for concurrent parsed batches too.
         return policy.MemoryMiB == 0 ? workers : Math.Min(workers, Math.Max(1, policy.MemoryMiB / 128));
     }
+    public static int DirectoryScanWorkers(ResourcePolicy policy)
+    {
+        // Directory and extent-query scans (ReFS/FAT) are I/O-latency bound with small per-worker buffers.
+        int workers = policy.ScanWorkers > 0 ? policy.ScanWorkers : Math.Min(policy.Background ? 4 : 8, CpuWorkers(policy));
+        return policy.MemoryMiB == 0 ? workers : Math.Min(workers, Math.Max(1, policy.MemoryMiB / 128));
+    }
     public static int PlanningWorkers(ResourcePolicy policy, int files) => Math.Min(
         policy.PlanningWorkers > 0 ? policy.PlanningWorkers : CpuWorkers(policy), Math.Max(1, files / 4096));
     public static string BitmapAcceleration => Vector256.IsHardwareAccelerated ? "SIMD 256-bit uniform bitmap scans" :

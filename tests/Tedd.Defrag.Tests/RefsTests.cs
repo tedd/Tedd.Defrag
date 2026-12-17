@@ -185,6 +185,76 @@ public sealed class RefsTests
     }
 
     [Fact]
+    public void ParseAndNormalizeExtentsWithRefCountMergesContiguousAndFlagsSharedAndSparse()
+    {
+        byte[] page = new byte[16 + 4 * 24];
+        BinaryPrimitives.WriteInt32LittleEndian(page.AsSpan(0), 4);
+        BinaryPrimitives.WriteInt64LittleEndian(page.AsSpan(8), 0);
+
+        // Extent 0: VCN 0..2 at LCN 10, RefCount = 1
+        BinaryPrimitives.WriteInt64LittleEndian(page.AsSpan(16), 2);
+        BinaryPrimitives.WriteInt64LittleEndian(page.AsSpan(24), 10);
+        BinaryPrimitives.WriteUInt32LittleEndian(page.AsSpan(32), 1);
+
+        // Extent 1: VCN 2..5 at LCN 12 (contiguous with Extent 0!), RefCount = 2 (shared)
+        BinaryPrimitives.WriteInt64LittleEndian(page.AsSpan(40), 5);
+        BinaryPrimitives.WriteInt64LittleEndian(page.AsSpan(48), 12);
+        BinaryPrimitives.WriteUInt32LittleEndian(page.AsSpan(56), 2);
+
+        // Extent 2: VCN 5..8 at LCN -1 (sparse), RefCount = 0
+        BinaryPrimitives.WriteInt64LittleEndian(page.AsSpan(64), 8);
+        BinaryPrimitives.WriteInt64LittleEndian(page.AsSpan(72), -1);
+        BinaryPrimitives.WriteUInt32LittleEndian(page.AsSpan(80), 0);
+
+        // Extent 3: VCN 8..10 at LCN 30, RefCount = 1
+        BinaryPrimitives.WriteInt64LittleEndian(page.AsSpan(88), 10);
+        BinaryPrimitives.WriteInt64LittleEndian(page.AsSpan(96), 30);
+        BinaryPrimitives.WriteUInt32LittleEndian(page.AsSpan(104), 1);
+
+        var dest = new List<Extent>();
+        int rawCount = 0;
+        bool hasShared = false;
+        bool hasSparse = false;
+        long nextVcn = FileSystemQueries.ParseAndNormalizeExtentsWithRefCountPage(page, 0, 100, dest, ref rawCount, ref hasShared, ref hasSparse);
+
+        Assert.Equal(10, nextVcn);
+        Assert.Equal(4, rawCount);
+        Assert.True(hasShared);
+        Assert.True(hasSparse);
+        Assert.Equal([new Extent(0, 10, 5), new Extent(5, -1, 3), new Extent(8, 30, 2)], dest);
+    }
+
+    [Fact]
+    public void ParseAndNormalizeExtentsWithRefCountHonorsRoundedDownStartingVcn()
+    {
+        // Continuation page: caller asked for expectedVcn = 10, driver rounded StartingVcn down to 6.
+        // Extent 0: VCN 6..8 @ LCN 50 (completely before expectedVcn -> skipped)
+        // Extent 1: VCN 8..13 @ LCN 60 (overlaps expectedVcn -> trimmed to VCN 10..13 @ LCN 62)
+        byte[] page = new byte[16 + 2 * 24];
+        BinaryPrimitives.WriteInt32LittleEndian(page.AsSpan(0), 2);
+        BinaryPrimitives.WriteInt64LittleEndian(page.AsSpan(8), 6);
+
+        BinaryPrimitives.WriteInt64LittleEndian(page.AsSpan(16), 8);
+        BinaryPrimitives.WriteInt64LittleEndian(page.AsSpan(24), 50);
+        BinaryPrimitives.WriteUInt32LittleEndian(page.AsSpan(32), 1);
+
+        BinaryPrimitives.WriteInt64LittleEndian(page.AsSpan(40), 13);
+        BinaryPrimitives.WriteInt64LittleEndian(page.AsSpan(48), 60);
+        BinaryPrimitives.WriteUInt32LittleEndian(page.AsSpan(56), 1);
+
+        var dest = new List<Extent> { new(0, 100, 10) };
+        int rawCount = 1;
+        bool hasShared = false;
+        bool hasSparse = false;
+        long nextVcn = FileSystemQueries.ParseAndNormalizeExtentsWithRefCountPage(page, 10, 200, dest, ref rawCount, ref hasShared, ref hasSparse);
+
+        Assert.Equal(13, nextVcn);
+        Assert.False(hasShared);
+        Assert.False(hasSparse);
+        Assert.Equal([new Extent(0, 100, 10), new Extent(10, 62, 3)], dest);
+    }
+
+    [Fact]
     public void ExtentNormalizationAndBitmapPagesRemainValidated()
     {
         Assert.Equal([new Extent(0, 10, 5), new(5, -1, 3), new(8, 15, 1)],
