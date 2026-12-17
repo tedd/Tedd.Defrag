@@ -608,6 +608,51 @@ public sealed class ExecutionContinuationTests
         Assert.Equal(0, result.Diagnostics?.Execution?.InFlightIo);
     }
 
+    [Theory]
+    [InlineData(Operation.MinimumWrite)]
+    [InlineData(Operation.Pack)]
+    [InlineData(Operation.PackAndDefrag)]
+    [InlineData(Operation.Alphabetical)]
+    public void StreamingExecutionRunsAtQueueDepth32AcrossOperations(Operation operation)
+    {
+        var volume = ManyFiles(1200);
+        var request = Request(operation) with
+        {
+            Resources = Request(operation).Resources with { MoveQueueDepth = 32 }
+        };
+
+        var result = Run(volume, request);
+
+        Assert.Equal(JobState.Completed, result.State);
+        Assert.Equal(0, result.FailedMoves);
+        Assert.Equal(0, volume.BitmapRefreshes);
+        Assert.Equal(32, result.Diagnostics?.Execution?.WorkerLimit);
+        Assert.Equal(0, result.Diagnostics?.Execution?.ActiveWorkers);
+        if (operation != Operation.Pack)
+            for (int i = 0; i < volume.Layout.Table.Count; i++) Assert.Equal(1, volume.Layout.Table.GetExtents(i).Length);
+    }
+
+    [Fact]
+    public void StreamingOrderedExecutionConvergesOnTightPermutationWithConcurrentQueue()
+    {
+        var random = new Random(42);
+        const int count = 80;
+        int[] permutation = Enumerable.Range(0, count).OrderBy(_ => random.Next()).ToArray();
+        var files = permutation.Select((source, index) => File((ulong)index + 32, [new(0, source, 1)])).ToArray();
+        var volume = Volume(count + 4, files);
+        var request = Request(Operation.Alphabetical) with
+        {
+            Resources = Request(Operation.Alphabetical).Resources with { MoveQueueDepth = 8 }
+        };
+
+        var result = Run(volume, request);
+
+        Assert.Equal(JobState.Completed, result.State);
+        Assert.Equal(0, result.FailedMoves);
+        for (int index = 0; index < count; index++)
+            Assert.Equal(index, volume.Layout.Table.GetExtents(index)[0].Lcn);
+    }
+
     [Fact]
     public void CancellationStillStopsAtTheNextMoveBoundary()
     {

@@ -21,7 +21,7 @@ internal sealed class RelocationPlanningState
     private static readonly IComparer<Piece> ByTarget = TargetComparer.Instance;
     private static readonly IComparer<Piece> BySource = SourceComparer.Instance;
     private readonly SortedSet<Piece> pending = new(ByTarget), sources = new(BySource), vacating = new(BySource), ready = new(ByTarget);
-    private readonly HashSet<Piece> arrived = [];
+    private readonly Dictionary<long, Piece> arrivedBySource = [];
     private readonly long[] targets, lengths;
     private int[] order;
     private readonly int[] supporting;
@@ -303,7 +303,7 @@ internal sealed class RelocationPlanningState
     public void Reconcile(FreeSpaceIndex allocation, IReadOnlySet<ulong>? blockedFiles)
     {
         free = allocation;
-        pending.Clear(); sources.Clear(); ready.Clear();
+        pending.Clear(); sources.Clear(); ready.Clear(); vacating.Clear(); arrivedBySource.Clear();
         foreach (int index in order)
         {
             CheckWork();
@@ -362,8 +362,7 @@ internal sealed class RelocationPlanningState
     {
         var moves = new List<PlannedMove>(Math.Min(maximumMoves, pending.Count));
         long clusters = 0;
-        vacating.Clear(); arrived.Clear();
-        if (free.Largest == 0)
+        if (free.Largest == 0 && vacating.Count == 0 && arrivedBySource.Count == 0)
         {
             foreach (var item in pending) constrained.Add(item.File);
             pending.Clear(); ready.Clear();
@@ -372,15 +371,18 @@ internal sealed class RelocationPlanningState
         // there is never displaced again.
         long front = pending.Count == 0 ? 0 : pending.Min!.Target;
         // Goal ranges that verified moves have cleared are filled first, wherever they lie.
+        List<Piece>? deferredReady = null;
         foreach (var piece in ready.ToArray())
         {
             if (moves.Count >= maximumMoves || budget <= 0) break;
+            ready.Remove(piece);
             CheckWork();
             if (!pending.Contains(piece)) continue;
             if (constrained.Contains(piece.File)) { Withdraw(piece); continue; }
+            if (arrivedBySource.ContainsKey(piece.Source)) { (deferredReady ??= []).Add(piece); continue; }
             if (free.AvailableFrom(piece.Target) >= piece.Length) Fill(piece, piece.Target, piece.Length);
         }
-        ready.Clear();
+        if (deferredReady != null) foreach (var piece in deferredReady) ready.Add(piece);
         // Sweep the remaining goals in address order: clear each range, then fill it. A run
         // of goals that yield nothing ends the batch, but an empty batch scans every goal.
         long after = 0;
@@ -397,9 +399,9 @@ internal sealed class RelocationPlanningState
             Advance(piece);
             idle = moves.Count > before ? 0 : idle + 1;
         }
-        if (moves.Count == 0 && scanned && budget > 0)
+        if (moves.Count == 0 && scanned && budget > 0 && vacating.Count == 0 && arrivedBySource.Count == 0)
         {
-            // Nothing can move while goals remain: their space is unreachable.
+            // Nothing can move while goals remain and nothing is in flight: their space is unreachable.
             foreach (var item in pending) constrained.Add(item.File);
             pending.Clear(); ready.Clear();
         }
@@ -442,8 +444,8 @@ internal sealed class RelocationPlanningState
             foreach (var piece in occupants)
             {
                 if (moves.Count >= maximumMoves || budget <= 0) return;
-                // A piece displaced into this range earlier in the batch moves on in the next one.
-                if (arrived.Contains(piece)) { waiting = true; continue; }
+                // A piece whose staging move is still in flight moves on once it lands.
+                if (arrivedBySource.ContainsKey(piece.Source)) { waiting = true; continue; }
                 // The whole piece moves, not only the overlap: the rest lies in a later goal
                 // range and would be displaced anyway, and a split piece costs a move per part.
                 switch (Displace(piece, goal))
@@ -451,9 +453,10 @@ internal sealed class RelocationPlanningState
                     case Displacement.Pinned: return;
                     case Displacement.ShiftInstead: stuck = true; break;
                     case Displacement.NoScratch:
-                        // Moves already in this batch free space once verified; small fills
-                        // now would only split streams. Only an empty batch must make do.
+                        // In-flight moves free space once verified; small fills now would
+                        // only split streams. Only when nothing is in flight must we make do.
                         if (moves.Count > 0) { exhausted = true; return; }
+                        if (vacating.Count > 0) return;
                         stuck = true; break;
                 }
             }
@@ -562,12 +565,25 @@ internal sealed class RelocationPlanningState
             if (staging && piece.Target >= 0)
             {
                 var displaced = new Piece(piece.File, piece.Vcn + offset, destination, piece.Target + offset, count);
-                Add(displaced); arrived.Add(displaced);
+                Add(displaced); arrivedBySource[destination] = displaced;
             }
             if (!vacating.Add(new(piece.File, piece.Vcn + offset, piece.Source + offset, -1, count))) throw new InvalidOperationException("Relocation sources overlap.");
             moves.Add(new(files[piece.File].FileId, piece.File, piece.Vcn + offset, piece.Source + offset, destination, count));
             clusters += count; budget -= count;
         }
+    }
+
+    public void MoveCompleted(PlannedMove move)
+    {
+        vacating.Remove(Key(move.SourceLcn));
+        if (arrivedBySource.Remove(move.DestinationLcn, out var piece) && pending.Contains(piece) && !constrained.Contains(piece.File))
+            ready.Add(piece);
+    }
+
+    public void MoveAborted(PlannedMove move)
+    {
+        vacating.Remove(Key(move.SourceLcn));
+        arrivedBySource.Remove(move.DestinationLcn);
     }
 
     // Verified moves free their sources; goals over that space are filled before the sweep continues.

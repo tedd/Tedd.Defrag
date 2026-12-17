@@ -134,6 +134,62 @@ public sealed class ParallelismTests
         Assert.Single(attempts, m => m.FileId == 1); Assert.Equal(6, completed);
     }
 
+    [Fact]
+    public void StreamingSchedulerRefillsWhileSlowStragglerRemainsInFlight()
+    {
+        using var stragglerStarted = new ManualResetEventSlim();
+        using var releaseStraggler = new ManualResetEventSlim();
+        int activeCount = 0;
+        bool refilledWhileStragglerActive = false;
+        int refillCalls = 0;
+        var initial = Enumerable.Range(1, 20)
+            .Select(id => new PlannedMove((ulong)id, id - 1, 0, id * 100L, id * 10L, 1))
+            .ToArray();
+        var extra = Enumerable.Range(21, 16)
+            .Select(id => new PlannedMove((ulong)id, id - 1, 0, id * 100L, id * 10L, 1))
+            .ToArray();
+        int completed = 0;
+
+        MoveScheduler.RunStreaming(initial, _ =>
+        {
+            if (refillCalls++ == 0)
+            {
+                if (stragglerStarted.IsSet && Volatile.Read(ref activeCount) > 0)
+                    refilledWhileStragglerActive = true;
+                return extra;
+            }
+            return [];
+        }, depth: 4, _ => true, move =>
+        {
+            Interlocked.Increment(ref activeCount);
+            try
+            {
+                if (move.FileId == 1)
+                {
+                    stragglerStarted.Set();
+                    Assert.True(releaseStraggler.Wait(TimeSpan.FromSeconds(10)));
+                }
+                else if (move.FileId == 36)
+                {
+                    // Last refilled file ran while the straggler was still holding its lane.
+                    releaseStraggler.Set();
+                }
+                else
+                {
+                    stragglerStarted.Wait(TimeSpan.FromSeconds(5));
+                }
+            }
+            finally { Interlocked.Decrement(ref activeCount); }
+        }, (_, error) =>
+        {
+            Assert.Null(error);
+            completed++;
+        }, skip: null, shouldStopRefill: null, checkpoint: () => { }, report: (_, _, _, _) => { });
+
+        Assert.True(refilledWhileStragglerActive);
+        Assert.Equal(initial.Length + extra.Length, completed);
+    }
+
     [Theory]
     [InlineData(Operation.MinimumWrite)]
     [InlineData(Operation.Pack)]
@@ -201,7 +257,7 @@ public sealed class ParallelismTests
         Assert.Equal(Math.Min(2, (int)Math.Ceiling(Environment.ProcessorCount * .25)), WorkerPolicy.CompressionWorkers(ResourcePolicy.Balanced));
         Assert.Equal(1, WorkerPolicy.CompressionWorkers(ResourcePolicy.Quiet));
         Assert.Equal(1, WorkerPolicy.CpuWorkers(new() { CpuPercent = 100, AffinityMask = 1 }));
-        Assert.Throws<ArgumentException>(() => new ResourcePolicy { MoveQueueDepth = 17 }.Validate());
+        Assert.Throws<ArgumentException>(() => new ResourcePolicy { MoveQueueDepth = 33 }.Validate());
         Assert.Throws<ArgumentException>(() => new ResourcePolicy { ScanWorkers = -1 }.Validate());
         Assert.Throws<ArgumentException>(() => new ResourcePolicy { CompressionWorkers = 33 }.Validate());
         var legacy = System.Text.Json.JsonSerializer.Deserialize<ResourcePolicy>("{\"CpuPercent\":25}");

@@ -6,6 +6,9 @@ namespace Tedd.Defrag.Planning;
 public sealed class PlanningSession : IDisposable
 {
     private readonly HashSet<ulong> _blockedFiles = [];
+    private readonly Dictionary<ulong, int> _inFlightByFile = [];
+    private int _inFlightTotal;
+    private int _candidateCursor;
     private FileTable? _candidateFiles;
     private Operation _candidateOperation;
     private int[]? _candidateOrder;
@@ -16,6 +19,24 @@ public sealed class PlanningSession : IDisposable
 
     public IReadOnlySet<ulong> BlockedFiles => _blockedFiles;
     public void BlockFile(ulong fileId) => _blockedFiles.Add(fileId);
+    public bool HasInFlightMoves => _inFlightTotal > 0;
+    public bool HasRelocationPlan => RelocationPlan != null;
+    internal bool IsFileInFlight(ulong fileId) => _inFlightByFile.ContainsKey(fileId);
+    internal int CandidateCursor { get => _candidateCursor; set => _candidateCursor = value; }
+
+    public void MovePlanned(PlannedMove move)
+    {
+        _inFlightTotal++;
+        _inFlightByFile[move.FileId] = _inFlightByFile.GetValueOrDefault(move.FileId) + 1;
+    }
+
+    private void ReleaseInFlight(ulong fileId)
+    {
+        if (!_inFlightByFile.TryGetValue(fileId, out int count)) return;
+        if (count <= 1) _inFlightByFile.Remove(fileId);
+        else _inFlightByFile[fileId] = count - 1;
+        if (_inFlightTotal > 0) _inFlightTotal--;
+    }
 
     internal int[]? CandidateOrder(FileTable files, Operation operation) =>
         ReferenceEquals(_candidateFiles, files) && _candidateOperation == operation ? _candidateOrder : null;
@@ -26,6 +47,7 @@ public sealed class PlanningSession : IDisposable
         _candidateFiles = files;
         _candidateOperation = operation;
         _candidateOrder = order.ToArray();
+        _candidateCursor = 0;
         _packPlan = null;
     }
 
@@ -60,6 +82,8 @@ public sealed class PlanningSession : IDisposable
 
     public void MoveVerified(PlannedMove move)
     {
+        ReleaseInFlight(move.FileId);
+        RelocationPlan?.MoveCompleted(move);
         long start = move.SourceLcn, end = start + move.Clusters;
         if (_reservedZone.Length == 0 || end <= _reservedZone.Start || start >= _reservedZone.End) Release(start, end - start);
         else
@@ -73,10 +97,23 @@ public sealed class PlanningSession : IDisposable
             RelocationPlan?.SpaceReleased(address, length);
         }
     }
-    public void MoveRejected(PlannedMove move) => _freeSpace?.Release(move.DestinationLcn, move.Clusters);
+    public void MoveRejected(PlannedMove move)
+    {
+        ReleaseInFlight(move.FileId);
+        RelocationPlan?.MoveAborted(move);
+        _freeSpace?.Release(move.DestinationLcn, move.Clusters);
+    }
+    public void MoveFailed(PlannedMove move)
+    {
+        ReleaseInFlight(move.FileId);
+        RelocationPlan?.MoveAborted(move);
+    }
 
     public void InvalidateAllocationPlan(Operation operation)
     {
+        _inFlightByFile.Clear();
+        _inFlightTotal = 0;
+        _candidateCursor = 0;
         _freeSpace?.Dispose();
         _freeSpace = null;
         if (RelocationPlan != null) RelocationPlan.AllocationInvalid = true;
@@ -90,6 +127,9 @@ public sealed class PlanningSession : IDisposable
 
     public void ResetPhysicalPlan()
     {
+        _inFlightByFile.Clear();
+        _inFlightTotal = 0;
+        _candidateCursor = 0;
         _candidateFiles = null;
         _candidateOrder = null;
         _packPlan = null;

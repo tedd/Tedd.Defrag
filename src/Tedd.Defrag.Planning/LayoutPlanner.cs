@@ -7,14 +7,14 @@ namespace Tedd.Defrag.Planning;
 public sealed class LayoutPlanner
 {
     public MovePlan Plan(VolumeLayout layout, JobRequest request, CancellationToken cancellationToken = default, PlanningSession? session = null,
-        Action<WorkProgress>? progress = null, Action? checkpoint = null)
+        Action<WorkProgress>? progress = null, Action? checkpoint = null, int? maximumMovesOverride = null)
     {
         request.Validate();
         var watch = Stopwatch.StartNew(); long lastReport = -1000;
         int peakWorkers = 0;
         var table = layout.Table;
         int workers = WorkerPolicy.PlanningWorkers(request.Resources, table.Count);
-        int maximumMoves = checked(request.Resources.MoveQueueDepth * 1024);
+        int maximumMoves = maximumMovesOverride is > 0 ? maximumMovesOverride.Value : checked(request.Resources.MoveQueueDepth * 1024);
         void Checkpoint() { cancellationToken.ThrowIfCancellationRequested(); checkpoint?.Invoke(); }
         void Report(string phase, long done, long total, string unit, int active = 1, int peak = 1, bool force = false)
         {
@@ -226,10 +226,15 @@ public sealed class LayoutPlanner
         Dictionary<long, long>? overflowAnchors = null;
         Report(request.Operation == Operation.MinimumWrite && rememberedOrder != null ? "Continuing minimum-write plan" : "Reserving destinations",
             0, orderCount, "files", force: true);
-        for (int position = 0; position < orderCount; position++)
+        int startPosition = session?.CandidateCursor ?? 0;
+        if (startPosition < 0 || startPosition >= orderCount) startPosition = 0;
+        bool reachedLimit = false;
+        for (int scanned = 0; scanned < orderCount; scanned++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if ((position & 1023) == 0) { Checkpoint(); Report("Reserving destinations", position, orderCount, "files"); }
+            if ((scanned & 1023) == 0) { Checkpoint(); Report("Reserving destinations", scanned, orderCount, "files"); }
+            int position = startPosition + scanned;
+            if (position >= orderCount) position -= orderCount;
             int index = order[position];
             ref readonly FileEntry file = ref table[index];
             ulong fileId = file.FileId;
@@ -240,6 +245,7 @@ public sealed class LayoutPlanner
             if (file.Size < request.MinimumFileBytes || (request.MaximumFileBytes > 0 && file.Size > request.MaximumFileBytes)) continue;
             if (request.Operation is Operation.MinimumWrite or Operation.FilesOnly && file.Extents.Count < request.MinimumFragments) continue;
             considered++;
+            if (session?.IsFileInFlight(fileId) == true) continue;
             if (!file.Movable || rules.IsExcluded(table, index) || session?.BlockedFiles.Contains(fileId) == true) { blocked++; continue; }
             ReadOnlySpan<Extent> extents = table.GetExtents(index);
             if (extents.Length == 0) continue;
@@ -385,11 +391,17 @@ public sealed class LayoutPlanner
                     }
                 }
             }
-            if (moves.Count >= maximumMoves || remaining <= 0) break;
+            if (moves.Count >= maximumMoves || remaining <= 0)
+            {
+                if (session != null && orderCount > 0) session.CandidateCursor = (position + 1) % orderCount;
+                reachedLimit = true;
+                break;
+            }
         }
+        if (!reachedLimit && session != null) session.CandidateCursor = 0;
         bool fragmentedTarget = false;
         bool canRelocateBlockers = request.Operation is Operation.MinimumWrite or Operation.FilesOnly or Operation.OptimizeMft or Operation.DirectoryIndexes;
-        if (canRelocateBlockers && moves.Count == 0 && remaining > 0)
+        if (canRelocateBlockers && moves.Count == 0 && remaining > 0 && session?.HasInFlightMoves != true)
             for (int position = 0; position < orderCount; position++)
             {
                 if ((position & 1023) == 0) Checkpoint();
@@ -416,6 +428,7 @@ public sealed class LayoutPlanner
         MovePlan RelocationBatch(RelocationPlanningState relocation)
         {
             var batch = relocation.NextBatch(remaining, chunk, maximumMoves);
+            if (session != null) foreach (var move in batch.Moves) session.MovePlanned(move);
             progress?.Invoke(new("Plan ready", batch.FilesConsidered, batch.FilesConsidered, "considered files", 1, 0, peakWorkers,
                 ElapsedMilliseconds: watch.ElapsedMilliseconds,
                 Detail: $"{batch.Moves.Length:N0} moves, {batch.ClustersToMove:N0} clusters, {batch.FilesBlocked:N0} constrained files. Fixed targets persist across execution windows; verified source space unlocks dependent moves."));
@@ -425,9 +438,11 @@ public sealed class LayoutPlanner
         void Add(int index, ulong id, long vcn, long source, long destination, long count)
         {
             if (!free.Reserve(destination, count)) throw new InvalidOperationException("Planner attempted an overlapping destination.");
-            moves.Add(new(id, index, vcn, source, destination, count));
+            var move = new PlannedMove(id, index, vcn, source, destination, count);
+            moves.Add(move);
+            session?.MovePlanned(move);
             planned += count; remaining -= count;
-            // Source space is deliberately not recycled in this batch: failed moves cannot invalidate downstream destinations.
+            // Source space is deliberately not recycled until verified: failed moves cannot invalidate downstream destinations.
         }
 
         bool IsCandidate(int fileIndex)

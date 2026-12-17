@@ -275,7 +275,7 @@ internal static class Program
         --affinity 0xF0        Advanced logical CPU mask (single processor group)
         --compression-workers 0                0 = automatic, 1–32 = explicit file-compression workers
         --scan-workers 0 --planning-workers 0  0 = automatic, 1–32 = explicit worker limit
-        --move-queue 16       1–16 independent file moves in flight; Performance preset uses 16
+        --move-queue 16       1–32 independent file moves in flight; Performance preset uses 16
         --defer-move-verification  Skip per-move extent reads; the mandatory final scan reconciles the resulting layout
         --idle-only --allow-battery --foreground
         --budget-mib 0 --minutes 0 --allow-ssd   0 means unlimited

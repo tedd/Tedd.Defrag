@@ -33,6 +33,11 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
 
         using var session = new PlanningSession();
         var planner = new LayoutPlanner();
+        // Metadata moves remain serial. User queue depth applies to independent ordinary files.
+        int depth = request.Operation is Operation.OptimizeMft or Operation.DirectoryIndexes or Operation.DirectoryLocality
+            ? 1 : request.Resources.MoveQueueDepth;
+        int? streamingSlice = !request.Preview && depth > 1 ? Math.Clamp(depth * 16, 64, 512) : null;
+
         while (request.MaxMoveBytes == 0 || moved < request.MaxMoveBytes)
         {
             context.Checkpoint();
@@ -46,7 +51,7 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
                     context.SetPlanningWork(p);
                     if (!continuingPlan)
                         context.ReportProgress(p.Total > 0 ? (double)p.Completed / p.Total : 0, p.Phase);
-                }, context.Checkpoint);
+                }, context.Checkpoint, maximumMovesOverride: streamingSlice);
 
             long batchPlannedBytes = plan.ClustersToMove * layout.Volume.BytesPerCluster;
             filesConsidered = Math.Max(filesConsidered, plan.FilesConsidered);
@@ -71,16 +76,15 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
 
             int failuresBeforeBatch = failedMoves;
             bool allocationUncertain = false;
-            // Metadata moves remain serial. User queue depth applies to independent ordinary files.
-            int depth = request.Operation is Operation.OptimizeMft or Operation.DirectoryIndexes or Operation.DirectoryLocality
-                ? 1 : request.Resources.MoveQueueDepth;
+            bool replanRequired = false;
+            long inFlightBytes = batchPlannedBytes;
             if (!executionWatch.IsRunning) { executionWatch.Start(); context.ResetPacing(); }
             var batchWatch = Stopwatch.StartNew();
             long bytesBeforeBatch = moved;
             context.SetExecutionWork(new("Starting batch", 0, plan.Moves.Length, "batch moves", depth));
             context.ReportState(JobState.Running, 0, forcePublish: true);
 
-            MoveScheduler.Run(plan.Moves, depth, move =>
+            bool PrepareMove(PlannedMove move)
             {
                 context.Checkpoint();
                 ref readonly FileEntry file = ref layout.Table[move.FileIndex];
@@ -93,13 +97,19 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
                 attemptedMoves++;
                 context.RecordMoveAttempt();
                 return true;
-            }, move =>
+            }
+
+            void ExecuteMove(PlannedMove move)
             {
                 moveActivity.Enter();
                 try { volume.ExecuteMove(layout.Table.MaterializeFileLayout(move.FileIndex), move, rules, verifyMoves); }
                 finally { moveActivity.Exit(); }
-            }, (move, error) =>
+            }
+
+            void CompleteMove(PlannedMove move, Exception? error)
             {
+                long moveBytes = move.Clusters * layout.Volume.BytesPerCluster;
+                inFlightBytes = Math.Max(0, inFlightBytes - moveBytes);
                 ref readonly FileEntry file = ref layout.Table[move.FileIndex];
                 try
                 {
@@ -110,7 +120,9 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
                 catch (Exception e) when (e is Win32Exception or IOException or InvalidOperationException)
                 {
                     bool notSubmitted = e is MovePreconditionException;
-                    if (notSubmitted) session.MoveRejected(move); else allocationUncertain = true;
+                    if (notSubmitted) session.MoveRejected(move);
+                    else { session.MoveFailed(move); allocationUncertain = true; }
+                    if (allocationUncertain || session.HasRelocationPlan) replanRequired = true;
                     failedMoves++;
                     context.RecordMoveFailed();
                     session.BlockFile(file.FileId);
@@ -121,7 +133,6 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
                 }
                 session.MoveVerified(move);
                 context.MarkLayoutIndexDirty();
-                long moveBytes = move.Clusters * layout.Volume.BytesPerCluster;
                 moved += moveBytes;
                 if (verifyMoves) verifiedMoves++;
                 context.RecordMoveCompleted(moveBytes, verifyMoves);
@@ -130,16 +141,56 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
                 context.RebuildMap(onlyIfDue: true);
                 MapAggregator.Activity(context.Map, layout.TotalClusters, move.DestinationLcn, move.Clusters, true);
                 context.Publish();
-            }, context.Checkpoint, (completed, pending, peak) =>
+            }
+
+            void SkipMove(PlannedMove move)
             {
-                context.SetExecutionWork(new(verifyMoves ? "Relocating and verifying" : "Relocating; final scan pending", completed, plan.Moves.Length, "batch moves", depth,
+                long moveBytes = move.Clusters * layout.Volume.BytesPerCluster;
+                inFlightBytes = Math.Max(0, inFlightBytes - moveBytes);
+                session.MoveRejected(move);
+            }
+
+            void ReportExecution(int completed, int pending, int peak, int totalMoves)
+            {
+                int denominator = Math.Max(1, totalMoves);
+                context.SetExecutionWork(new(verifyMoves ? "Relocating and verifying" : "Relocating; final scan pending", completed, totalMoves, depth > 1 ? "queued moves" : "batch moves", depth,
                     moveActivity.Active, moveActivity.Peak, moveActivity.Active, moveActivity.Peak, moved - bytesBeforeBatch, batchWatch.ElapsedMilliseconds,
                     verifyMoves ? $"{volume.Info.FileSystem} filesystem I/O; scalar validation" : $"{volume.Info.FileSystem} filesystem I/O; final full scan will reconcile allocation",
                     verifyMoves
                         ? $"{pending:N0} submitted requests pending (peak {peak:N0}); {verifiedMoves:N0} verified, {failedMoves:N0} not moved. Per-file sequences stay serial; metadata queue depth is 1. Device scheduling remains under Windows control."
                         : $"{pending:N0} submitted requests pending (peak {peak:N0}); {attemptedMoves - failedMoves:N0} completed, {failedMoves:N0} not moved. Per-file sequences stay serial; metadata queue depth is 1. Device scheduling remains under Windows control."));
-                context.ReportProgress((double)completed / plan.Moves.Length, forcePublish: completed == plan.Moves.Length);
-            });
+                context.ReportProgress((double)completed / denominator, forcePublish: completed == totalMoves && pending == 0);
+            }
+
+            if (depth == 1)
+            {
+                MoveScheduler.Run(plan.Moves, depth, PrepareMove, ExecuteMove, CompleteMove, context.Checkpoint,
+                    (completed, pending, peak) => ReportExecution(completed, pending, peak, plan.Moves.Length));
+            }
+            else
+            {
+                MoveScheduler.RunStreaming(plan.Moves, maxMoves =>
+                {
+                    if (replanRequired || allocationUncertain) return [];
+                    long remainingBudget = 0;
+                    if (request.MaxMoveBytes > 0)
+                    {
+                        remainingBudget = request.MaxMoveBytes - moved - inFlightBytes;
+                        if (remainingBudget < layout.Volume.BytesPerCluster) return [];
+                    }
+                    var nextPlan = planner.Plan(layout, request with { MaxMoveBytes = request.MaxMoveBytes == 0 ? 0 : remainingBudget },
+                        token, session, context.SetPlanningWork, context.Checkpoint, maximumMovesOverride: maxMoves);
+                    filesConsidered = Math.Max(filesConsidered, nextPlan.FilesConsidered);
+                    filesBlocked = nextPlan.FilesBlocked;
+                    if (nextPlan.Moves.Length == 0) return [];
+                    long nextBytes = nextPlan.ClustersToMove * layout.Volume.BytesPerCluster;
+                    plannedMoves += nextPlan.Moves.Length;
+                    inFlightBytes += nextBytes;
+                    context.RecordPlanBatch(nextBytes, nextPlan.Moves.Length, filesConsidered, filesBlocked);
+                    return nextPlan.Moves;
+                }, depth, PrepareMove, ExecuteMove, CompleteMove, SkipMove, () => replanRequired || allocationUncertain,
+                    context.Checkpoint, ReportExecution);
+            }
 
             if (failedMoves > failuresBeforeBatch && allocationUncertain)
             {
@@ -154,10 +205,15 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
                 // Rebuild them from the verified bitmap before continuing.
                 session.InvalidateAllocationPlan(request.Operation);
             }
-            else if (failedMoves > failuresBeforeBatch)
+            else if (failedMoves > failuresBeforeBatch && (depth == 1 || replanRequired))
             {
                 // Reconstruct reservations for every skipped move while retaining final targets.
                 session.InvalidateAllocationPlan(request.Operation);
+            }
+            else if (depth > 1 && !replanRequired)
+            {
+                // Streaming scheduler already exhausted all eligible moves and drained active work.
+                break;
             }
         }
 

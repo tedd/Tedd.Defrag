@@ -118,8 +118,8 @@ public sealed record ResourcePolicy
     {
         if ((MemoryMiB != 0 && MemoryMiB < 256) || CpuPercent is < 1 or > 100 || IoMiBPerSecond < 0 ||
             IdleSeconds is < 1 or > 86400 || MapCells is < 256 or > 65536 ||
-            CompressionWorkers is < 0 or > 32 || ScanWorkers is < 0 or > 32 || PlanningWorkers is < 0 or > 32 || MoveQueueDepth is < 1 or > 16)
-            throw new ArgumentException("Resource policy is out of range (memory 0 or at least 256 MiB, CPU 1–100%, I/O 0 or greater, compression/scan/planning workers 0–32, move queue 1–16).");
+            CompressionWorkers is < 0 or > 32 || ScanWorkers is < 0 or > 32 || PlanningWorkers is < 0 or > 32 || MoveQueueDepth is < 1 or > 32)
+            throw new ArgumentException("Resource policy is out of range (memory 0 or at least 256 MiB, CPU 1–100%, I/O 0 or greater, compression/scan/planning workers 0–32, move queue 1–32).");
     }
 }
 public sealed record JobRequest

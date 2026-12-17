@@ -1,5 +1,4 @@
 using Tedd.Defrag.Core;
-using System.Buffers;
 
 namespace Tedd.Defrag.Engine;
 
@@ -34,49 +33,82 @@ internal static class MoveScheduler
             finally { report(done, 0, serialPeak); }
             return;
         }
-        int capacity = Math.Max(1, moves.Length);
-        int[] next = ArrayPool<int>.Shared.Rent(capacity);
-        int[] heads = ArrayPool<int>.Shared.Rent(capacity);
-        int[] tails = ArrayPool<int>.Shared.Rent(capacity);
-        int[] remaining = ArrayPool<int>.Shared.Rent(capacity);
-        var ready = new Queue<int>(Math.Min(moves.Length, 4096));
-        var active = new List<(int Lane, PlannedMove Move, Task<Exception?> Task)>(depth);
-        int finished = 0, peak = 0;
+        bool supplied = false;
+        RunStreaming(moves, _ =>
+        {
+            if (supplied) return [];
+            supplied = true;
+            return [];
+        }, depth, prepare, execute, complete, skip: null, shouldStopRefill: null, checkpoint,
+            (completed, pending, peak, _) => report(completed, pending, peak));
+    }
+
+    /// <summary>
+    /// Continuously replenishes independent per-file lanes while moves are in flight,
+    /// overlapping incremental planning with kernel I/O and eliminating batch-drain tails.
+    /// </summary>
+    public static void RunStreaming(PlannedMove[] initialMoves, Func<int, PlannedMove[]> refill, int depth,
+        Func<PlannedMove, bool> prepare, Action<PlannedMove> execute, Action<PlannedMove, Exception?> complete,
+        Action<PlannedMove>? skip, Func<bool>? shouldStopRefill, Action checkpoint, Action<int, int, int, int> report)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(depth, 1);
+        var lanes = new Dictionary<ulong, Queue<PlannedMove>>(Math.Max(depth * 4, 64));
+        var activeFiles = new HashSet<ulong>(depth);
+        var readyLanes = new Queue<ulong>(Math.Max(depth * 4, 64));
+        var active = new List<(ulong FileId, PlannedMove Move, Task<Exception?> Task)>(depth);
+        var waitScratch = new Task[depth];
+        int lowWater = Math.Max(depth * 2, 16);
+        int refillBatch = Math.Clamp(depth * 16, 64, 512);
+        int finished = 0, peak = 0, totalEnqueued = 0;
+        bool exhaustedSinceLastCompletion = false;
+
+        EnqueueMoves(initialMoves);
+
         try
         {
-            var lanes = new Dictionary<ulong, int>(moves.Length);
-            int laneCount = 0;
-            for (int moveIndex = 0; moveIndex < moves.Length; moveIndex++)
-            {
-                next[moveIndex] = -1;
-                ulong fileId = moves[moveIndex].FileId;
-                if (!lanes.TryGetValue(fileId, out int lane))
-                {
-                    lane = laneCount++;
-                    lanes.Add(fileId, lane);
-                    heads[lane] = tails[lane] = moveIndex;
-                    remaining[lane] = 1;
-                    ready.Enqueue(lane);
-                }
-                else
-                {
-                    next[tails[lane]] = moveIndex;
-                    tails[lane] = moveIndex;
-                    remaining[lane]++;
-                }
-            }
-            while (ready.Count > 0 || active.Count > 0)
+            while (true)
             {
                 checkpoint();
-                while (active.Count < depth && ready.TryDequeue(out int lane)) Start(lane);
-                report(finished, active.Count, peak);
-                if (active.Count == 0) continue;
-                int index = active.FindIndex(x => x.Task.IsCompleted);
-                if (index < 0) { Task.WaitAny(active.Select(x => (Task)x.Task).ToArray(), 100); continue; }
-                var completedEntry = active[index]; active.RemoveAt(index);
-                complete(completedEntry.Move, completedEntry.Task.GetAwaiter().GetResult()); finished++;
+                bool stopRefill = shouldStopRefill?.Invoke() == true;
+                if (!stopRefill && !exhaustedSinceLastCompletion && readyLanes.Count < lowWater)
+                {
+                    var more = refill(refillBatch);
+                    if (more.Length > 0) EnqueueMoves(more);
+                    else exhaustedSinceLastCompletion = true;
+                }
+                while (!stopRefill && active.Count < depth && readyLanes.TryDequeue(out ulong fileId))
+                {
+                    Start(fileId);
+                    stopRefill = shouldStopRefill?.Invoke() == true;
+                }
+                report(finished, active.Count, peak, totalEnqueued);
+                if (active.Count == 0)
+                {
+                    if (stopRefill || readyLanes.Count == 0)
+                    {
+                        if (!stopRefill && !exhaustedSinceLastCompletion) continue;
+                        break;
+                    }
+                    continue;
+                }
+                int index = FindCompleted();
+                if (index < 0)
+                {
+                    WaitAnyActive(100);
+                    continue;
+                }
+                var completedEntry = active[index];
+                active.RemoveAt(index);
+                activeFiles.Remove(completedEntry.FileId);
+                complete(completedEntry.Move, completedEntry.Task.GetAwaiter().GetResult());
+                finished++;
+                exhaustedSinceLastCompletion = false;
                 // Keep each file sequence in its lane for locality, until completed or blocked.
-                checkpoint(); Start(completedEntry.Lane);
+                checkpoint();
+                if (shouldStopRefill?.Invoke() != true && lanes.TryGetValue(completedEntry.FileId, out var lane) && lane.Count > 0)
+                    Start(completedEntry.FileId);
+                else if (!lanes.TryGetValue(completedEntry.FileId, out var remainingLane) || remainingLane.Count == 0)
+                    lanes.Remove(completedEntry.FileId);
             }
         }
         finally
@@ -87,32 +119,98 @@ internal static class MoveScheduler
             foreach (var pending in active)
             {
                 var error = pending.Task.GetAwaiter().GetResult();
+                activeFiles.Remove(pending.FileId);
                 try { complete(pending.Move, error); }
                 catch (Exception e) { drainError ??= e; }
                 finished++;
             }
-            report(finished, 0, peak);
-            ArrayPool<int>.Shared.Return(next);
-            ArrayPool<int>.Shared.Return(heads);
-            ArrayPool<int>.Shared.Return(tails);
-            ArrayPool<int>.Shared.Return(remaining);
+            active.Clear();
+            // Release any queued moves that were never started (e.g. stopped early for replanning or cancellation).
+            if (skip != null)
+            {
+                foreach (var lane in lanes.Values)
+                {
+                    while (lane.TryDequeue(out var unstarted))
+                    {
+                        try { skip(unstarted); }
+                        catch (Exception e) { drainError ??= e; }
+                    }
+                }
+            }
+            lanes.Clear();
+            readyLanes.Clear();
+            report(finished, 0, peak, totalEnqueued);
             if (drainError != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(drainError).Throw();
         }
-        void Start(int lane)
+
+        void EnqueueMoves(PlannedMove[] batch)
         {
-            int moveIndex = heads[lane];
-            if (moveIndex < 0) return;
-            heads[lane] = next[moveIndex];
-            remaining[lane]--;
+            for (int i = 0; i < batch.Length; i++)
+            {
+                var move = batch[i];
+                totalEnqueued++;
+                if (!lanes.TryGetValue(move.FileId, out var lane))
+                {
+                    lane = new Queue<PlannedMove>(4);
+                    lanes.Add(move.FileId, lane);
+                    lane.Enqueue(move);
+                    if (!activeFiles.Contains(move.FileId))
+                        readyLanes.Enqueue(move.FileId);
+                }
+                else
+                {
+                    bool wasEmpty = lane.Count == 0;
+                    lane.Enqueue(move);
+                    if (wasEmpty && !activeFiles.Contains(move.FileId))
+                        readyLanes.Enqueue(move.FileId);
+                }
+            }
+        }
+
+        void Start(ulong fileId)
+        {
+            if (!lanes.TryGetValue(fileId, out var lane) || !lane.TryDequeue(out var move))
+            {
+                lanes.Remove(fileId);
+                return;
+            }
             checkpoint();
-            var move = moves[moveIndex];
-            if (!prepare(move)) { finished += remaining[lane] + 1; remaining[lane] = 0; heads[lane] = -1; return; }
+            if (!prepare(move))
+            {
+                skip?.Invoke(move);
+                finished++;
+                while (lane.TryDequeue(out var skipped))
+                {
+                    skip?.Invoke(skipped);
+                    finished++;
+                }
+                lanes.Remove(fileId);
+                return;
+            }
+            activeFiles.Add(fileId);
             var task = Task.Run<Exception?>(() =>
             {
                 try { execute(move); return null; }
                 catch (Exception e) { return e; }
             });
-            active.Add((lane, move, task)); peak = Math.Max(peak, active.Count);
+            active.Add((fileId, move, task));
+            peak = Math.Max(peak, active.Count);
+        }
+
+        int FindCompleted()
+        {
+            for (int i = 0; i < active.Count; i++)
+                if (active[i].Task.IsCompleted) return i;
+            return -1;
+        }
+
+        void WaitAnyActive(int millisecondsTimeout)
+        {
+            int count = active.Count;
+            Task[] tasks = count == waitScratch.Length ? waitScratch : new Task[count];
+            for (int i = 0; i < count; i++) tasks[i] = active[i].Task;
+            Task.WaitAny(tasks, millisecondsTimeout);
+            if (ReferenceEquals(tasks, waitScratch)) Array.Clear(waitScratch, 0, count);
         }
     }
 }

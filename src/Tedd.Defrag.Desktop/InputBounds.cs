@@ -7,7 +7,7 @@ internal sealed record InputBounds(ulong Minimum, ulong Maximum, ulong DefaultVa
 {
     public const ulong MaximumMiB = long.MaxValue / (1024UL * 1024);
     public static readonly InputBounds Workers = new(0, 32, ZeroMeaning: "automatic");
-    public static readonly InputBounds MoveQueue = new(1, 16, 16);
+    public static readonly InputBounds MoveQueue = new(1, 32, 16);
     public static readonly InputBounds Memory = new(256, int.MaxValue, AllowZero: true, ZeroMeaning: "unlimited");
     public static readonly InputBounds NonnegativeInt = new(0, int.MaxValue, ZeroMeaning: "unlimited");
     public static readonly InputBounds MiB = new(0, MaximumMiB, ZeroMeaning: "unlimited");

@@ -22,8 +22,8 @@ public sealed class InputBoundsTests
     {
         Assert.True(InputBounds.Workers.IsValid("32"));
         Assert.False(InputBounds.Workers.CanEdit("33"));
-        Assert.True(InputBounds.MoveQueue.IsValid("16"));
-        Assert.False(InputBounds.MoveQueue.CanEdit("17"));
+        Assert.True(InputBounds.MoveQueue.IsValid("32"));
+        Assert.False(InputBounds.MoveQueue.CanEdit("33"));
         Assert.False(InputBounds.MoveQueue.IsValid("0"));
         Assert.Equal("1", InputBounds.MoveQueue.Normalize("0"));
     }
