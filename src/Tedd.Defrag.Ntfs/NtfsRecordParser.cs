@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using Tedd.Defrag.Core;
 
@@ -20,7 +22,7 @@ public static class NtfsRecordParser
     private static bool ValidateFixupArray(ReadOnlySpan<byte> record, out int offset, out int count)
     {
         offset = count = 0;
-        if (record.Length < FixupStride || record.Length % FixupStride != 0 || !record[..4].SequenceEqual("FILE"u8)) return false;
+        if (record.Length < FixupStride || (record.Length & (FixupStride - 1)) != 0 || U32(record, 0) != 0x454C4946u) return false;
         offset = U16(record, 4); count = U16(record, 6);
         return count == record.Length / FixupStride + 1 && offset >= 42 && (offset & 1) == 0
             && offset <= FixupStride - 2 - count * 2 && offset + count * 2 <= U16(record, 20);
@@ -30,9 +32,13 @@ public static class NtfsRecordParser
     public static bool ApplyFixups(Span<byte> record)
     {
         if (!ValidateFixupArray(record, out int offset, out int count)) return false;
-        ushort signature = U16(record, offset);
-        for (int i = 1; i < count; i++) if (U16(record, i * FixupStride - 2) != signature) return false;
-        for (int i = 1; i < count; i++) record.Slice(offset + i * 2, 2).CopyTo(record.Slice(i * FixupStride - 2, 2));
+        ref byte r0 = ref MemoryMarshal.GetReference(record);
+        ushort signature = Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref r0, offset));
+        for (int i = 1; i < count; i++)
+            if (Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref r0, i * FixupStride - 2)) != signature) return false;
+        for (int i = 1; i < count; i++)
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref r0, i * FixupStride - 2),
+                Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref r0, offset + i * 2)));
         return true;
     }
 
@@ -64,8 +70,11 @@ public static class NtfsRecordParser
         StreamFlags flags = (headerFlags & 2) != 0 ? StreamFlags.Directory : 0;
         if (recordNumber < 16) flags |= StreamFlags.Metadata;
         ushort links = U16(record, 18);
-        if (links > 1) flags |= StreamFlags.HardLinked;
-        var names = new List<NtfsName>(2); var streams = new List<NtfsStream>(2); var references = new List<AttributeReference>();
+        NtfsName? name0 = null, name1 = null;
+        List<NtfsName>? extraNames = null;
+        NtfsStream? stream0 = null;
+        List<NtfsStream>? extraStreams = null;
+        List<AttributeReference>? references = null;
         long created = 0, modified = 0; bool attrList = false, terminated = false;
         try
         {
@@ -80,7 +89,6 @@ public static class NtfsRecordParser
                 bool nonresident = attr[8] != 0;
                 int nameLength = attr[9] * 2, nameOffset = U16(attr, 10);
                 if (nameLength > 0 && (nameOffset < 16 || nameOffset > len - nameLength)) return false;
-                string name = nameLength == 0 ? "" : Encoding.Unicode.GetString(attr.Slice(nameOffset, nameLength));
                 ushort attrFlags = U16(attr, 12);
                 if (type == 0x20) attrList = true;
                 if (!nonresident)
@@ -88,14 +96,22 @@ public static class NtfsRecordParser
                     int valueLen = checked((int)U32(attr, 16)), valueOffset = U16(attr, 20);
                     if (valueOffset < 24 || valueLen > len - valueOffset) return false;
                     var value = attr.Slice(valueOffset, valueLen);
-                    if (type == 0x20) references.AddRange(ParseAttributeList(value));
-                    if (type == 0x30 && value.Length >= 66)
+                    if (type == 0x20)
+                    {
+                        var parsedRefs = ParseAttributeList(value);
+                        if (parsedRefs.Length > 0) (references ??= []).AddRange(parsedRefs);
+                    }
+                    else if (type == 0x30 && value.Length >= 66)
                     {
                         int chars = value[64];
                         if (chars * 2 > value.Length - 66) return false;
-                        names.Add(new(U64(value, 0), Encoding.Unicode.GetString(value.Slice(66, chars * 2)), value[65]));
+                        var fn = new NtfsName(U64(value, 0), Encoding.Unicode.GetString(value.Slice(66, chars * 2)), value[65]);
+                        if (extraNames != null) extraNames.Add(fn);
+                        else if (name0 == null) name0 = fn;
+                        else if (name1 == null) name1 = fn;
+                        else { extraNames = new List<NtfsName>(4) { name0, name1, fn }; }
                     }
-                    if (type == 0x10 && value.Length >= 36)
+                    else if (type == 0x10 && value.Length >= 36)
                     {
                         created = I64(value, 0); modified = I64(value, 8);
                         uint fa = U32(value, 32);
@@ -115,7 +131,13 @@ public static class NtfsRecordParser
                     if ((attrFlags & 0x8000) != 0) flags |= StreamFlags.Sparse;
                     if ((attrFlags & 0x4000) != 0) flags |= StreamFlags.Encrypted;
                     if (type is 0x80 or 0xA0 or 0xB0 or 0x20)
-                        streams.Add(new(type, name, size, extents, first != 0));
+                    {
+                        string name = nameLength == 0 ? "" : Encoding.Unicode.GetString(attr.Slice(nameOffset, nameLength));
+                        var st = new NtfsStream(type, name, size, extents, first != 0);
+                        if (extraStreams != null) extraStreams.Add(st);
+                        else if (stream0 == null) stream0 = st;
+                        else { extraStreams = new List<NtfsStream>(4) { stream0, st }; }
+                    }
                 }
                 offset += len;
             }
@@ -123,8 +145,32 @@ public static class NtfsRecordParser
         catch (Exception e) when (e is OverflowException or ArgumentOutOfRangeException or IOException) { return false; }
         if (!terminated) return false;
         if (attrList) flags |= StreamFlags.Incomplete;
-        result = new(id, U64(record, 32), links, flags, names.ToArray(), streams.ToArray(), created, modified, attrList, references.ToArray());
+        if (IsHardLinked(links, name0, name1, extraNames, attrList)) flags |= StreamFlags.HardLinked;
+        NtfsName[] namesArray = extraNames != null ? extraNames.ToArray()
+            : name1 != null ? [name0!, name1]
+            : name0 != null ? [name0] : [];
+        NtfsStream[] streamsArray = extraStreams != null ? extraStreams.ToArray()
+            : stream0 != null ? [stream0] : [];
+        result = new(id, U64(record, 32), links, flags, namesArray, streamsArray, created, modified, attrList,
+            references == null ? [] : references.ToArray());
         return true;
+    }
+    /// <summary>The header link count includes a separate 8.3 DOS name (namespace 2), which is
+    /// not a hard link. Count names other than DOS-only ones when this record holds all of them.
+    /// With an attribute list, names can live in extension records; keep the header count.</summary>
+    private static bool IsHardLinked(ushort links, NtfsName? name0, NtfsName? name1, List<NtfsName>? extraNames, bool attributeList)
+    {
+        if (attributeList || name0 == null) return links > 1;
+        if (extraNames == null)
+        {
+            int linked = name0.Namespace != 2 ? 1 : 0;
+            if (name1 != null && name1.Namespace != 2) linked++;
+            return linked > 1;
+        }
+        int count = 0;
+        foreach (var name in extraNames)
+            if (name.Namespace != 2 && ++count > 1) return true;
+        return false;
     }
     public static AttributeReference[] ParseAttributeList(ReadOnlySpan<byte> data)
     {
@@ -140,28 +186,74 @@ public static class NtfsRecordParser
     }
     public static bool TryDecodeRuns(ReadOnlySpan<byte> runlist, long firstVcn, long totalClusters, out Extent[] extents)
     {
-        extents = []; var runs = new List<Extent>(); long vcn = firstVcn, lcn = 0;
-        int pos = 0;
+        extents = [];
+        Span<Extent> stackRuns = stackalloc Extent[8];
+        int stackCount = 0;
+        List<Extent>? overflow = null;
+        long vcn = firstVcn, lcn = 0;
+        int pos = 0, len = runlist.Length;
+        ref byte r0 = ref MemoryMarshal.GetReference(runlist);
         try
         {
-            while (pos < runlist.Length)
+            while (pos < len)
             {
-                byte header = runlist[pos++];
-                if (header == 0) { extents = runs.ToArray(); return true; }
+                byte header = Unsafe.Add(ref r0, pos++);
+                if (header == 0)
+                {
+                    extents = overflow != null ? overflow.ToArray()
+                        : stackCount == 0 ? [] : stackRuns[..stackCount].ToArray();
+                    return true;
+                }
                 int n = header & 15, d = header >> 4;
-                if (n is < 1 or > 8 || d > 8 || pos > runlist.Length - n - d) return false;
-                ulong size = 0; for (int i = 0; i < n; i++) size |= (ulong)runlist[pos++] << (8 * i);
+                if (n is < 1 or > 8 || d > 8 || pos > len - n - d) return false;
+                ulong size;
+                if (BitConverter.IsLittleEndian && pos <= len - 8)
+                {
+                    ulong raw = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref r0, pos));
+                    size = n == 8 ? raw : raw & ((1UL << (n * 8)) - 1UL);
+                    pos += n;
+                }
+                else
+                {
+                    size = 0;
+                    for (int i = 0; i < n; i++) size |= (ulong)Unsafe.Add(ref r0, pos++) << (8 * i);
+                }
                 if (size == 0 || size > long.MaxValue) return false;
                 long delta = 0;
                 if (d > 0)
                 {
-                    for (int i = 0; i < d; i++) delta |= (long)runlist[pos++] << (8 * i);
-                    if (d < 8 && (runlist[pos - 1] & 128) != 0) delta |= -1L << (d * 8);
+                    if (BitConverter.IsLittleEndian && pos <= len - 8)
+                    {
+                        long raw = Unsafe.ReadUnaligned<long>(ref Unsafe.Add(ref r0, pos));
+                        int shift = (8 - d) * 8;
+                        delta = (raw << shift) >> shift;
+                        pos += d;
+                    }
+                    else
+                    {
+                        for (int i = 0; i < d; i++) delta |= (long)Unsafe.Add(ref r0, pos++) << (8 * i);
+                        if (d < 8 && (Unsafe.Add(ref r0, pos - 1) & 128) != 0) delta |= -1L << (d * 8);
+                    }
                     lcn = checked(lcn + delta);
                     if (lcn < 0 || lcn > totalClusters - (long)size) return false;
                 }
-                runs.Add(new(vcn, d == 0 ? -1 : lcn, (long)size)); vcn = checked(vcn + (long)size);
-                if (runs.Count > 65536) return false;
+                var extent = new Extent(vcn, d == 0 ? -1 : lcn, (long)size);
+                vcn = checked(vcn + (long)size);
+                if (overflow != null)
+                {
+                    overflow.Add(extent);
+                    if (overflow.Count > 65536) return false;
+                }
+                else if (stackCount < 8)
+                {
+                    stackRuns[stackCount++] = extent;
+                }
+                else
+                {
+                    overflow = new List<Extent>(32);
+                    overflow.AddRange(stackRuns);
+                    overflow.Add(extent);
+                }
             }
         }
         catch (OverflowException) { return false; }

@@ -1,5 +1,9 @@
 using Tedd.Defrag.Core;
 using System.Buffers;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace Tedd.Defrag.Planning;
 
@@ -14,8 +18,229 @@ public sealed class FreeSpaceIndex : IDisposable
     public FreeSpaceIndex(IEnumerable<ClusterRange> ranges, int capacity = 4096)
     {
         _nodes = ArrayPool<Node>.Shared.Rent(Math.Max(16, capacity));
-        try { foreach (var range in ranges) Add(range.Start, range.Length); }
+        try
+        {
+            BuildFromRanges(ranges);
+        }
         catch { ArrayPool<Node>.Shared.Return(_nodes); _nodes = []; throw; }
+    }
+    private FreeSpaceIndex(int capacity)
+    {
+        _nodes = ArrayPool<Node>.Shared.Rent(Math.Max(16, capacity));
+    }
+    public static FreeSpaceIndex CreateFromBitmap(byte[] bitmap, long clusters, ClusterRange exclude = default,
+        CancellationToken token = default, Action<long>? progress = null, int capacity = 4096)
+    {
+        if (clusters < 0 || clusters > bitmap.LongLength * 8) throw new ArgumentOutOfRangeException(nameof(clusters));
+        var index = new FreeSpaceIndex(capacity);
+        try
+        {
+            index.BuildFromBitmap(bitmap, clusters, exclude, token, progress);
+            return index;
+        }
+        catch { index.Dispose(); throw; }
+    }
+    private void BuildFromBitmap(byte[] bitmap, long clusters, ClusterRange exclude, CancellationToken token, Action<long>? progress)
+    {
+        Span<int> stackBuf = stackalloc int[128];
+        int[]? rentedSpine = null;
+        Span<int> spine = stackBuf;
+        int top = 0;
+        ref byte b0 = ref MemoryMarshal.GetArrayDataReference(bitmap);
+        long start = -1, i = 0, nextCheckpoint = 0;
+        long exStart = exclude.Length > 0 ? exclude.Start : long.MaxValue;
+        long exEnd = exclude.Length > 0 ? exclude.End : -1;
+
+        try
+        {
+            while (i < clusters)
+            {
+                if (i >= nextCheckpoint) { token.ThrowIfCancellationRequested(); progress?.Invoke(i); nextCheckpoint = i + 1024 * 1024; }
+                if ((i & 63) == 0 && i + 64 <= clusters)
+                {
+                    if (Vector256.IsHardwareAccelerated && (i & 255) == 0)
+                    {
+                        long vecLimit = Math.Min(clusters, nextCheckpoint);
+                        while (i + 256 <= vecLimit)
+                        {
+                            var v = Vector256.LoadUnsafe(ref Unsafe.Add(ref b0, (nint)(i >> 3)));
+                            if (Vector256.EqualsAll(v, Vector256<byte>.Zero))
+                            {
+                                if (start < 0) start = i;
+                                i += 256;
+                                continue;
+                            }
+                            if (Vector256.EqualsAll(v, Vector256<byte>.AllBitsSet))
+                            {
+                                if (start >= 0) { PushExcluding(start, i - start, exStart, exEnd, ref spine, ref rentedSpine, ref top); start = -1; }
+                                i += 256;
+                                continue;
+                            }
+                            break;
+                        }
+                        if (i >= clusters || i >= nextCheckpoint || i + 64 > clusters) continue;
+                    }
+                    ulong word = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref b0, (nint)(i >> 3)));
+                    if (word == 0) { if (start < 0) start = i; i += 64; continue; }
+                    if (word == ulong.MaxValue) { if (start >= 0) { PushExcluding(start, i - start, exStart, exEnd, ref spine, ref rentedSpine, ref top); start = -1; } i += 64; continue; }
+                    int remaining = 64;
+                    while (remaining > 0)
+                    {
+                        bool allocated = (word & 1) != 0;
+                        int run = Math.Min(remaining, BitOperations.TrailingZeroCount(allocated ? ~word : word));
+                        if (!allocated) { if (start < 0) start = i; }
+                        else if (start >= 0) { PushExcluding(start, i - start, exStart, exEnd, ref spine, ref rentedSpine, ref top); start = -1; }
+                        remaining -= run; i += run; word >>= run;
+                    }
+                    continue;
+                }
+                if (!BitmapOperations.IsSet(bitmap, i)) { if (start < 0) start = i; }
+                else if (start >= 0) { PushExcluding(start, i - start, exStart, exEnd, ref spine, ref rentedSpine, ref top); start = -1; }
+                i++;
+            }
+            if (start >= 0) PushExcluding(start, clusters - start, exStart, exEnd, ref spine, ref rentedSpine, ref top);
+            if (top > 0) UnwindSpine(spine, top);
+            token.ThrowIfCancellationRequested(); progress?.Invoke(clusters);
+        }
+        finally
+        {
+            if (rentedSpine != null) ArrayPool<int>.Shared.Return(rentedSpine);
+        }
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void PushExcluding(long s, long len, long exStart, long exEnd, ref Span<int> spine, ref int[]? rentedSpine, ref int top)
+    {
+        long e = s + len;
+        if (e <= exStart || s >= exEnd) { PushSorted(s, len, ref spine, ref rentedSpine, ref top); return; }
+        if (s < exStart) PushSorted(s, exStart - s, ref spine, ref rentedSpine, ref top);
+        if (e > exEnd) PushSorted(exEnd, e - exEnd, ref spine, ref rentedSpine, ref top);
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void PushSorted(long start, long length, ref Span<int> spine, ref int[]? rentedSpine, ref int top)
+    {
+        int n = AllocateNode(start, length);
+        var nodes = _nodes;
+        uint prio = nodes[n].Priority;
+        int lastPopped = 0;
+        while (top > 0 && nodes[spine[top - 1]].Priority > prio)
+        {
+            int p = spine[--top];
+            long leftMax = nodes[p].Left == 0 ? 0 : nodes[nodes[p].Left].Max;
+            long rightMax = nodes[p].Right == 0 ? 0 : nodes[nodes[p].Right].Max;
+            long childMax = leftMax > rightMax ? leftMax : rightMax;
+            nodes[p].Max = nodes[p].Length > childMax ? nodes[p].Length : childMax;
+            lastPopped = p;
+        }
+        nodes[n].Left = lastPopped;
+        if (top > 0) nodes[spine[top - 1]].Right = n;
+        else _root = n;
+        if (top == spine.Length)
+        {
+            var next = ArrayPool<int>.Shared.Rent(spine.Length * 2);
+            spine.CopyTo(next);
+            if (rentedSpine != null) ArrayPool<int>.Shared.Return(rentedSpine);
+            rentedSpine = next;
+            spine = next;
+        }
+        spine[top++] = n;
+    }
+    private void BuildFromRanges(IEnumerable<ClusterRange> ranges)
+    {
+        // O(n) right-spine Cartesian tree construction when incoming ranges are sorted by Start
+        // (the common case from BitmapOperations.FreeRanges), falling back to O(n log n) Insert if unsorted.
+        Span<int> stackBuf = stackalloc int[128];
+        int[]? rentedSpine = null;
+        Span<int> spine = stackBuf;
+        int top = 0;
+        long lastStart = -1;
+        bool sorted = true;
+        try
+        {
+            foreach (var range in ranges)
+            {
+                long start = range.Start, length = range.Length;
+                if (sorted)
+                {
+                    if (start < lastStart)
+                    {
+                        UnwindSpine(spine, top);
+                        top = 0;
+                        sorted = false;
+                        Add(start, length);
+                        continue;
+                    }
+                    if (start < 0 || length <= 0 || start > long.MaxValue - length)
+                        throw new ArgumentOutOfRangeException(nameof(length));
+                    lastStart = start;
+                    int n = AllocateNode(start, length);
+                    var nodes = _nodes;
+                    uint prio = nodes[n].Priority;
+                    int lastPopped = 0;
+                    while (top > 0 && nodes[spine[top - 1]].Priority > prio)
+                    {
+                        int p = spine[--top];
+                        long leftMax = nodes[p].Left == 0 ? 0 : nodes[nodes[p].Left].Max;
+                        long rightMax = nodes[p].Right == 0 ? 0 : nodes[nodes[p].Right].Max;
+                        long childMax = leftMax > rightMax ? leftMax : rightMax;
+                        nodes[p].Max = nodes[p].Length > childMax ? nodes[p].Length : childMax;
+                        lastPopped = p;
+                    }
+                    nodes[n].Left = lastPopped;
+                    if (top > 0) nodes[spine[top - 1]].Right = n;
+                    else _root = n;
+                    if (top == spine.Length)
+                    {
+                        var next = ArrayPool<int>.Shared.Rent(spine.Length * 2);
+                        spine.CopyTo(next);
+                        if (rentedSpine != null) ArrayPool<int>.Shared.Return(rentedSpine);
+                        rentedSpine = next;
+                        spine = next;
+                    }
+                    spine[top++] = n;
+                }
+                else
+                {
+                    Add(start, length);
+                }
+            }
+            if (sorted && top > 0) UnwindSpine(spine, top);
+        }
+        finally
+        {
+            if (rentedSpine != null) ArrayPool<int>.Shared.Return(rentedSpine);
+        }
+    }
+    private void UnwindSpine(ReadOnlySpan<int> spine, int top)
+    {
+        var nodes = _nodes;
+        for (int i = top - 1; i >= 0; i--)
+        {
+            int p = spine[i];
+            long leftMax = nodes[p].Left == 0 ? 0 : nodes[nodes[p].Left].Max;
+            long rightMax = nodes[p].Right == 0 ? 0 : nodes[nodes[p].Right].Max;
+            long childMax = leftMax > rightMax ? leftMax : rightMax;
+            nodes[p].Max = nodes[p].Length > childMax ? nodes[p].Length : childMax;
+        }
+    }
+    private int AllocateNode(long start, long length)
+    {
+        int n;
+        if (_free != 0)
+        {
+            n = _free;
+            _free = _nodes[n].Right;
+        }
+        else
+        {
+            if (_count + 1 == _nodes.Length)
+            {
+                var larger = ArrayPool<Node>.Shared.Rent(checked(_nodes.Length * 2));
+                _nodes.AsSpan(0, _count + 1).CopyTo(larger); ArrayPool<Node>.Shared.Return(_nodes); _nodes = larger;
+            }
+            n = ++_count;
+        }
+        _nodes[n] = new() { Start = start, Length = length, Max = length, Priority = Next() };
+        return n;
     }
     public long Largest => Max(_root);
     private long Max(int n) => n == 0 ? 0 : _nodes[n].Max;

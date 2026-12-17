@@ -1,3 +1,4 @@
+using System.Buffers;
 using Tedd.Defrag.Core;
 
 namespace Tedd.Defrag.Planning;
@@ -7,8 +8,18 @@ internal sealed class RelocationPlanningState
 {
     private sealed record Piece(int File, long Vcn, long Source, long Target, long Length);
     private enum Displacement { Moved, Pinned, NoScratch, ShiftInstead }
-    private static readonly IComparer<Piece> ByTarget = Comparer<Piece>.Create((a, b) => a.Target.CompareTo(b.Target));
-    private static readonly IComparer<Piece> BySource = Comparer<Piece>.Create((a, b) => a.Source.CompareTo(b.Source));
+    private sealed class TargetComparer : IComparer<Piece>
+    {
+        public static readonly TargetComparer Instance = new();
+        public int Compare(Piece? a, Piece? b) => a!.Target.CompareTo(b!.Target);
+    }
+    private sealed class SourceComparer : IComparer<Piece>
+    {
+        public static readonly SourceComparer Instance = new();
+        public int Compare(Piece? a, Piece? b) => a!.Source.CompareTo(b!.Source);
+    }
+    private static readonly IComparer<Piece> ByTarget = TargetComparer.Instance;
+    private static readonly IComparer<Piece> BySource = SourceComparer.Instance;
     private readonly SortedSet<Piece> pending = new(ByTarget), sources = new(BySource), vacating = new(BySource), ready = new(ByTarget);
     private readonly HashSet<Piece> arrived = [];
     private readonly long[] targets, lengths;
@@ -25,7 +36,7 @@ internal sealed class RelocationPlanningState
 
     public RelocationPlanningState(VolumeLayout layout, int[] candidateOrder, int count, FreeSpaceIndex free,
         PathRules rules, IReadOnlySet<ulong>? blockedFiles, Action check, JobRequest? defragRequest = null,
-        RelocationPlanningState? previous = null)
+        RelocationPlanningState? previous = null, bool packing = false)
     {
         files = layout.Files;
         // Goals from an invalidated plan stay where still feasible, so a new barrier
@@ -39,152 +50,223 @@ internal sealed class RelocationPlanningState
         // Free clusters and eligible source clusters form the placement domain. All other
         // allocation, including unknown owners, remains an immovable barrier.
         byte[] domain = layout.Bitmap.ToArray();
-        var eligible = new HashSet<int>();
-        IEnumerable<int> domainFiles = defragRequest == null ? order : Enumerable.Range(0, files.Length);
-        foreach (int index in domainFiles)
+        int fileCount = files.Length;
+        byte[] eligible = ArrayPool<byte>.Shared.Rent(Math.Max(1, fileCount));
+        byte[] pinned = ArrayPool<byte>.Shared.Rent(Math.Max(1, fileCount));
+        eligible.AsSpan(0, fileCount).Clear();
+        pinned.AsSpan(0, fileCount).Clear();
+        try
         {
-            CheckWork();
-            var file = files[index];
-            if (!file.Movable || !rules.IsSelected(file.Path) || rules.IsExcluded(file.Path) || blockedFiles?.Contains(file.FileId) == true || !HasDenseVcns(file)) continue;
-            if (defragRequest != null && !CanSupport(file, defragRequest)) continue;
-            eligible.Add(index);
-            foreach (var extent in file.Extents)
+            if (defragRequest == null)
             {
-                lengths[index] = checked(lengths[index] + extent.Length);
-                BitmapOperations.SetRange(domain, extent.Lcn, extent.Length, false);
-            }
-        }
-        if (layout.MftZone.Length > 0) BitmapOperations.SetRange(domain, layout.MftZone.Start, layout.MftZone.Length, true);
-        int[] candidates = order;
-        // A file without a placement stays where it is, so its clusters cannot be
-        // another file's goal. Pin such files and re-plan until no goal overlaps them.
-        var pinned = new HashSet<int>();
-        while (true)
-        {
-            var unplaced = PlanPlacements();
-            if (unplaced.Count == 0) break;
-            foreach (int index in unplaced)
-            {
-                pinned.Add(index);
-                foreach (var extent in files[index].Extents) BitmapOperations.SetRange(domain, extent.Lcn, extent.Length, true);
-            }
-        }
-        goalsByAddress = order.Where(index => targets[index] >= 0)
-            .SelectMany(index => Goal(index)).Select(goal => new ClusterRange(goal.Lcn, goal.Length)).OrderBy(range => range.Start).ToArray();
-        supporting = defragRequest == null ? [] : eligible.Where(index => targets[index] < 0 && !pinned.Contains(index)).ToArray();
-        Reconcile(free, blockedFiles);
-
-        // Returns eligible files that received no placement while their clusters were open to other goals.
-        List<int> PlanPlacements()
-        {
-            Array.Fill(targets, -1);
-            constrained.Clear(); scattered.Clear();
-            order = candidates;
-            long cursor = 0;
-            var unplaced = new List<int>();
-            using var placements = new FreeSpaceIndex(BitmapOperations.FreeRanges(domain, layout.TotalClusters, progress: _ => checkpoint()));
-            if (previous != null)
-                foreach (int index in previous.order)
+                for (int i = 0; i < order.Length; i++)
                 {
                     CheckWork();
-                    if (previous.targets[index] < 0 || !eligible.Contains(index) || pinned.Contains(index) || previous.lengths[index] != lengths[index]) continue;
-                    var goal = previous.Goal(index);
-                    if (!goal.All(part => placements.Contains(part.Lcn, part.Length))) continue;
-                    foreach (var part in goal) placements.Reserve(part.Lcn, part.Length);
-                    targets[index] = previous.targets[index];
-                    if (goal.Length > 1) scattered[index] = goal;
+                    int index = order[i];
+                    var file = files[index];
+                    if (!file.Movable || !rules.IsSelected(file.Path) || rules.IsExcluded(file.Path) || blockedFiles?.Contains(file.FileId) == true || !HasDenseVcns(file)) continue;
+                    eligible[index] = 1;
+                    long totalLen = 0;
+                    foreach (var extent in file.Extents)
+                    {
+                        totalLen = checked(totalLen + extent.Length);
+                        BitmapOperations.SetRange(domain, extent.Lcn, extent.Length, false);
+                    }
+                    lengths[index] = totalLen;
                 }
+            }
+            else
+            {
+                for (int index = 0; index < fileCount; index++)
+                {
+                    CheckWork();
+                    var file = files[index];
+                    if (!file.Movable || !rules.IsSelected(file.Path) || rules.IsExcluded(file.Path) || blockedFiles?.Contains(file.FileId) == true || !HasDenseVcns(file)) continue;
+                    if (!CanSupport(file, defragRequest)) continue;
+                    eligible[index] = 1;
+                    long totalLen = 0;
+                    foreach (var extent in file.Extents)
+                    {
+                        totalLen = checked(totalLen + extent.Length);
+                        BitmapOperations.SetRange(domain, extent.Lcn, extent.Length, false);
+                    }
+                    lengths[index] = totalLen;
+                }
+            }
+            if (layout.MftZone.Length > 0) BitmapOperations.SetRange(domain, layout.MftZone.Start, layout.MftZone.Length, true);
+            int[] candidates = order;
+            // A file without a placement stays where it is, so its clusters cannot be
+            // another file's goal. Pin such files and re-plan until no goal overlaps them.
+            while (true)
+            {
+                var unplaced = PlanPlacements();
+                if (unplaced.Count == 0) break;
+                foreach (int index in unplaced)
+                {
+                    pinned[index] = 1;
+                    foreach (var extent in files[index].Extents) BitmapOperations.SetRange(domain, extent.Lcn, extent.Length, true);
+                }
+            }
+            var goalRanges = new List<ClusterRange>(order.Length);
             foreach (int index in order)
             {
-                CheckWork();
-                if (!eligible.Contains(index) || pinned.Contains(index)) { constrained.Add(index); continue; }
-                if (lengths[index] == 0) continue;
-                if (targets[index] >= 0) { cursor = Math.Max(cursor, targets[index] + lengths[index]); continue; }
-                if (defragRequest != null && files[index].Extents.Length < 2) continue;
-                long target = -1, preserved = 0;
+                if (targets[index] < 0) continue;
+                if (scattered.TryGetValue(index, out var parts))
+                {
+                    foreach (var part in parts) goalRanges.Add(new(part.Lcn, part.Length));
+                }
+                else
+                {
+                    goalRanges.Add(new(targets[index], lengths[index]));
+                }
+            }
+            goalsByAddress = goalRanges.ToArray();
+            Array.Sort(goalsByAddress, static (a, b) => a.Start.CompareTo(b.Start));
+            if (defragRequest == null)
+            {
+                supporting = [];
+            }
+            else
+            {
+                var sup = new List<int>();
+                for (int index = 0; index < fileCount; index++)
+                    if (eligible[index] != 0 && targets[index] < 0 && pinned[index] == 0) sup.Add(index);
+                supporting = sup.ToArray();
+            }
+            Reconcile(free, blockedFiles);
+
+            // Returns eligible files that received no placement while their clusters were open to other goals.
+            List<int> PlanPlacements()
+            {
+                Array.Fill(targets, -1);
+                constrained.Clear(); scattered.Clear();
+                order = candidates;
+                long cursor = 0;
+                var unplaced = new List<int>();
+                using var placements = FreeSpaceIndex.CreateFromBitmap(domain, layout.TotalClusters, progress: _ => checkpoint());
+                if (previous != null)
+                    foreach (int index in previous.order)
+                    {
+                        CheckWork();
+                        if (previous.targets[index] < 0 || eligible[index] == 0 || pinned[index] != 0 || previous.lengths[index] != lengths[index]) continue;
+                        if (previous.scattered.TryGetValue(index, out var prevParts))
+                        {
+                            bool fits = true;
+                            foreach (var part in prevParts) if (!placements.Contains(part.Lcn, part.Length)) { fits = false; break; }
+                            if (!fits) continue;
+                            foreach (var part in prevParts) placements.Reserve(part.Lcn, part.Length);
+                            targets[index] = previous.targets[index];
+                            scattered[index] = prevParts;
+                        }
+                        else
+                        {
+                            long prevTarget = previous.targets[index], prevLen = lengths[index];
+                            if (!placements.Contains(prevTarget, prevLen)) continue;
+                            placements.Reserve(prevTarget, prevLen);
+                            targets[index] = prevTarget;
+                        }
+                    }
+                foreach (int index in order)
+                {
+                    CheckWork();
+                    if (eligible[index] == 0 || pinned[index] != 0) { constrained.Add(index); continue; }
+                    if (lengths[index] == 0) continue;
+                    if (targets[index] >= 0) { cursor = Math.Max(cursor, targets[index] + lengths[index]); continue; }
+                    if (defragRequest != null && files[index].Extents.Length < 2) continue;
+                    long target = -1, preserved = 0;
+                    if (defragRequest != null)
+                    {
+                        var anchors = new Dictionary<long, long>();
+                        foreach (var extent in files[index].Extents)
+                        {
+                            long anchor = extent.Lcn - extent.Vcn;
+                            if (anchor >= 0) anchors[anchor] = anchors.GetValueOrDefault(anchor) + extent.Length;
+                        }
+                        foreach (var (anchor, clusters) in anchors)
+                            if (clusters > preserved && placements.Contains(anchor, lengths[index]))
+                            { target = anchor; preserved = clusters; }
+                    }
+                    // Packing takes the lowest range that holds the whole stream, so a smaller
+                    // stream later in physical order still fills a hole a larger one skipped.
+                    if (target < 0) target = placements.FindFirstFit(lengths[index], after: defragRequest == null && !packing ? cursor : 0);
+                    // Out of order but contiguous is preferable to leaving the stream in place.
+                    if (target < 0 && defragRequest == null) target = placements.FindFirstFit(lengths[index]);
+                    if (target < 0)
+                    {
+                        if (KeepInPlace(index)) constrained.Add(index);
+                        else if (!Scatter(index)) { constrained.Add(index); unplaced.Add(index); }
+                        continue;
+                    }
+                    placements.Reserve(target, lengths[index]);
+                    targets[index] = target;
+                    cursor = Math.Max(cursor, target + lengths[index]);
+                }
                 if (defragRequest != null)
                 {
-                    var anchors = new Dictionary<long, long>();
-                    foreach (var extent in files[index].Extents)
+                    var displaced = new List<int>();
+                    for (int index = 0; index < fileCount; index++)
                     {
-                        long anchor = extent.Lcn - extent.Vcn;
-                        if (anchor >= 0) anchors[anchor] = anchors.GetValueOrDefault(anchor) + extent.Length;
+                        if (eligible[index] == 0) continue;
+                        CheckWork();
+                        if (targets[index] >= 0 || pinned[index] != 0 || constrained.Contains(index)) continue;
+                        if (!KeepInPlace(index)) displaced.Add(index);
                     }
-                    foreach (var (anchor, clusters) in anchors)
-                        if (clusters > preserved && placements.Contains(anchor, lengths[index]))
-                        { target = anchor; preserved = clusters; }
+                    // Keep supporting files contiguous when a target displaces them. Unaffected
+                    // files retain their physical anchors and consume no relocation budget.
+                    foreach (int index in displaced.OrderByDescending(index => lengths[index]).ThenBy(index => index))
+                    {
+                        CheckWork();
+                        long target = placements.FindFirstFit(lengths[index]);
+                        if (target >= 0) { placements.Reserve(target, lengths[index]); targets[index] = target; }
+                        else if (!Scatter(index)) { constrained.Add(index); unplaced.Add(index); continue; }
+                        cursor = Math.Max(cursor, targets[index] + lengths[index]);
+                    }
+                    order = order.Concat(displaced.Where(index => targets[index] >= 0)).Distinct().ToArray();
                 }
-                if (target < 0) target = placements.FindFirstFit(lengths[index], after: defragRequest == null ? cursor : 0);
-                // Out of order but contiguous is preferable to leaving the stream in place.
-                if (target < 0 && defragRequest == null) target = placements.FindFirstFit(lengths[index]);
-                if (target < 0)
-                {
-                    if (KeepInPlace(index)) constrained.Add(index);
-                    else if (!Scatter(index)) { constrained.Add(index); unplaced.Add(index); }
-                    continue;
-                }
-                placements.Reserve(target, lengths[index]);
-                targets[index] = target;
-                cursor = Math.Max(cursor, target + lengths[index]);
-            }
-            if (defragRequest != null)
-            {
-                var displaced = new List<int>();
-                foreach (int index in eligible)
-                {
-                    CheckWork();
-                    if (targets[index] >= 0 || pinned.Contains(index) || constrained.Contains(index)) continue;
-                    if (!KeepInPlace(index)) displaced.Add(index);
-                }
-                // Keep supporting files contiguous when a target displaces them. Unaffected
-                // files retain their physical anchors and consume no relocation budget.
-                foreach (int index in displaced.OrderByDescending(index => lengths[index]).ThenBy(index => index))
-                {
-                    CheckWork();
-                    long target = placements.FindFirstFit(lengths[index]);
-                    if (target >= 0) { placements.Reserve(target, lengths[index]); targets[index] = target; }
-                    else if (!Scatter(index)) { constrained.Add(index); unplaced.Add(index); continue; }
-                    cursor = Math.Max(cursor, targets[index] + lengths[index]);
-                }
-                order = order.Concat(displaced.Where(index => targets[index] >= 0)).Distinct().ToArray();
-            }
-            return unplaced;
+                return unplaced;
 
-            bool KeepInPlace(int index)
-            {
-                if (!files[index].Extents.All(e => placements.Contains(e.Lcn, e.Length))) return false;
-                foreach (var extent in files[index].Extents) placements.Reserve(extent.Lcn, extent.Length);
-                return true;
-            }
+                bool KeepInPlace(int index)
+                {
+                    foreach (var e in files[index].Extents)
+                        if (!placements.Contains(e.Lcn, e.Length)) return false;
+                    foreach (var extent in files[index].Extents) placements.Reserve(extent.Lcn, extent.Length);
+                    return true;
+                }
 
-            // No contiguous range remains, but the domain still holds enough clusters. A
-            // multi-extent goal keeps the stream movable instead of pinning clusters that
-            // other goals already claimed.
-            bool Scatter(int index)
-            {
-                var parts = new List<Extent>();
-                long vcn = 0;
-                while (vcn < lengths[index])
+                // No contiguous range remains, but the domain still holds enough clusters. A
+                // multi-extent goal keeps the stream movable instead of pinning clusters that
+                // other goals already claimed.
+                bool Scatter(int index)
                 {
-                    // Largest ranges first keeps the goal to as few extents as possible.
-                    long remaining = lengths[index] - vcn;
-                    long start = placements.FindFirstFit(Math.Min(remaining, placements.Largest));
-                    if (start < 0 || placements.Largest == 0) break;
-                    long length = Math.Min(remaining, placements.AvailableFrom(start));
-                    placements.Reserve(start, length);
-                    parts.Add(new(vcn, start, length));
-                    vcn += length;
+                    var parts = new List<Extent>();
+                    long vcn = 0;
+                    while (vcn < lengths[index])
+                    {
+                        // Largest ranges first keeps the goal to as few extents as possible.
+                        long remaining = lengths[index] - vcn;
+                        long start = placements.FindFirstFit(Math.Min(remaining, placements.Largest));
+                        if (start < 0 || placements.Largest == 0) break;
+                        long length = Math.Min(remaining, placements.AvailableFrom(start));
+                        placements.Reserve(start, length);
+                        parts.Add(new(vcn, start, length));
+                        vcn += length;
+                    }
+                    // Defragmentation and packing must not spend writes on a layout that is no less fragmented.
+                    if (vcn < lengths[index] || (defragRequest != null || packing) && parts.Count >= files[index].Extents.Length)
+                    {
+                        foreach (var part in parts) placements.Release(part.Lcn, part.Length);
+                        return false;
+                    }
+                    targets[index] = parts[0].Lcn;
+                    scattered[index] = parts.ToArray();
+                    return true;
                 }
-                // Defragmentation must not spend writes on a layout that is no less fragmented.
-                if (vcn < lengths[index] || defragRequest != null && parts.Count >= files[index].Extents.Length)
-                {
-                    foreach (var part in parts) placements.Release(part.Lcn, part.Length);
-                    return false;
-                }
-                targets[index] = parts[0].Lcn;
-                scattered[index] = parts.ToArray();
-                return true;
             }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(eligible);
+            ArrayPool<byte>.Shared.Return(pinned);
         }
     }
 
@@ -222,23 +304,42 @@ internal sealed class RelocationPlanningState
         foreach (int index in order)
         {
             CheckWork();
-            if (targets[index] < 0 || constrained.Contains(index)) continue;
+            long fileTarget = targets[index];
+            if (fileTarget < 0 || constrained.Contains(index)) continue;
             var file = files[index];
-            if (!file.Movable || blockedFiles?.Contains(file.FileId) == true || !HasDenseVcns(file) ||
-                file.Extents.Sum(e => e.Length) != lengths[index])
+            if (!file.Movable || blockedFiles?.Contains(file.FileId) == true)
             { constrained.Add(index); continue; }
-            var goal = Goal(index);
-            int part = 0;
-            foreach (var extent in file.Extents)
+            long vcnCheck = 0;
+            bool dense = true;
+            foreach (var e in file.Extents)
             {
-                // Split each source extent at goal-extent boundaries; both are ordered by VCN.
-                for (long vcn = extent.Vcn; vcn < extent.Vcn + extent.Length;)
+                if (e.IsSparse || e.Length <= 0 || e.Vcn != vcnCheck) { dense = false; break; }
+                vcnCheck = checked(vcnCheck + e.Length);
+            }
+            if (!dense || vcnCheck == 0 || vcnCheck != lengths[index])
+            { constrained.Add(index); continue; }
+            if (!scattered.TryGetValue(index, out var goal))
+            {
+                foreach (var extent in file.Extents)
                 {
-                    while (goal[part].Vcn + goal[part].Length <= vcn) part++;
-                    long length = Math.Min(extent.Vcn + extent.Length, goal[part].Vcn + goal[part].Length) - vcn;
-                    long source = extent.Lcn + vcn - extent.Vcn, target = goal[part].Lcn + vcn - goal[part].Vcn;
-                    if (source != target) Add(new(index, vcn, source, target, length));
-                    vcn += length;
+                    long target = fileTarget + extent.Vcn;
+                    if (extent.Lcn != target) Add(new(index, extent.Vcn, extent.Lcn, target, extent.Length));
+                }
+            }
+            else
+            {
+                int part = 0;
+                foreach (var extent in file.Extents)
+                {
+                    // Split each source extent at goal-extent boundaries; both are ordered by VCN.
+                    for (long vcn = extent.Vcn; vcn < extent.Vcn + extent.Length;)
+                    {
+                        while (goal[part].Vcn + goal[part].Length <= vcn) part++;
+                        long length = Math.Min(extent.Vcn + extent.Length, goal[part].Vcn + goal[part].Length) - vcn;
+                        long source = extent.Lcn + vcn - extent.Vcn, target = goal[part].Lcn + vcn - goal[part].Vcn;
+                        if (source != target) Add(new(index, vcn, source, target, length));
+                        vcn += length;
+                    }
                 }
             }
         }

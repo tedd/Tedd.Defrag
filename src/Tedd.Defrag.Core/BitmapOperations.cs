@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 
 namespace Tedd.Defrag.Core;
@@ -77,6 +79,73 @@ public static class BitmapOperations
             i++;
         }
         if (start >= 0) yield return new(start, clusters - start);
+        token.ThrowIfCancellationRequested(); progress?.Invoke(clusters);
+    }
+    /// <summary>Tight zero-iterator free-range scan with optional excluded range (e.g., MFT zone).</summary>
+    public static void CollectFreeRanges(byte[] bitmap, long clusters, List<ClusterRange> destination,
+        ClusterRange exclude = default, CancellationToken token = default, Action<long>? progress = null)
+    {
+        if (clusters < 0 || clusters > bitmap.LongLength * 8) throw new ArgumentOutOfRangeException(nameof(clusters));
+        ref byte b0 = ref MemoryMarshal.GetArrayDataReference(bitmap);
+        long start = -1, i = 0, nextCheckpoint = 0;
+        long exStart = exclude.Length > 0 ? exclude.Start : long.MaxValue;
+        long exEnd = exclude.Length > 0 ? exclude.End : -1;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        void Emit(long s, long len)
+        {
+            long e = s + len;
+            if (e <= exStart || s >= exEnd) { destination.Add(new(s, len)); return; }
+            if (s < exStart) destination.Add(new(s, exStart - s));
+            if (e > exEnd) destination.Add(new(exEnd, e - exEnd));
+        }
+
+        while (i < clusters)
+        {
+            if (i >= nextCheckpoint) { token.ThrowIfCancellationRequested(); progress?.Invoke(i); nextCheckpoint = i + 1024 * 1024; }
+            if ((i & 63) == 0 && i + 64 <= clusters)
+            {
+                if (Vector256.IsHardwareAccelerated && (i & 255) == 0)
+                {
+                    long vecLimit = Math.Min(clusters, nextCheckpoint);
+                    while (i + 256 <= vecLimit)
+                    {
+                        var v = Vector256.LoadUnsafe(ref Unsafe.Add(ref b0, (nint)(i >> 3)));
+                        if (Vector256.EqualsAll(v, Vector256<byte>.Zero))
+                        {
+                            if (start < 0) start = i;
+                            i += 256;
+                            continue;
+                        }
+                        if (Vector256.EqualsAll(v, Vector256<byte>.AllBitsSet))
+                        {
+                            if (start >= 0) { Emit(start, i - start); start = -1; }
+                            i += 256;
+                            continue;
+                        }
+                        break;
+                    }
+                    if (i >= clusters || i >= nextCheckpoint || i + 64 > clusters) continue;
+                }
+                ulong word = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref b0, (nint)(i >> 3)));
+                if (word == 0) { if (start < 0) start = i; i += 64; continue; }
+                if (word == ulong.MaxValue) { if (start >= 0) { Emit(start, i - start); start = -1; } i += 64; continue; }
+                int remaining = 64;
+                while (remaining > 0)
+                {
+                    bool allocated = (word & 1) != 0;
+                    int run = Math.Min(remaining, BitOperations.TrailingZeroCount(allocated ? ~word : word));
+                    if (!allocated) { if (start < 0) start = i; }
+                    else if (start >= 0) { Emit(start, i - start); start = -1; }
+                    remaining -= run; i += run; word >>= run;
+                }
+                continue;
+            }
+            if (!IsSet(bitmap, i)) { if (start < 0) start = i; }
+            else if (start >= 0) { Emit(start, i - start); start = -1; }
+            i++;
+        }
+        if (start >= 0) Emit(start, clusters - start);
         token.ThrowIfCancellationRequested(); progress?.Invoke(clusters);
     }
     private static int UniformBytes(byte[] bitmap, int offset, long remaining)

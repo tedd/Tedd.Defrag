@@ -71,17 +71,20 @@ internal sealed class PackPlanningState
 
             var sources = GC.AllocateUninitializedArray<PackSource>(sourceCount);
             int position = 0;
+            ulong maxLcn = 0;
             for (int index = 0; index < files.Length; index++)
             {
                 if (eligible[index] == 0) continue;
                 foreach (var extent in files[index].Extents)
                 {
                     if (extent.IsSparse || extent.Lcn <= firstDestination) continue;
+                    ulong lcn = (ulong)extent.Lcn;
+                    if (lcn > maxLcn) maxLcn = lcn;
                     sources[position++] = new(index, extent.Vcn, extent.Lcn, extent.Length);
                 }
             }
             if (position != sources.Length) Array.Resize(ref sources, position);
-            PackSourceRadixSort.Sort(sources, sortProgress, checkpoint, cancellationToken);
+            PackSourceRadixSort.Sort(sources, maxLcn, sortProgress, checkpoint, cancellationToken);
             return new(files, sources, destinations, considered, blocked);
         }
         finally { ArrayPool<byte>.Shared.Return(eligible); }
@@ -133,9 +136,10 @@ internal sealed class PackPlanningState
         private const int Radix = 1 << 16;
         private const int Passes = 4;
 
-        public static void Sort(PackSource[] values, Action<long, long>? progress, Action checkpoint, CancellationToken token)
+        public static void Sort(PackSource[] values, ulong maxLcn, Action<long, long>? progress, Action checkpoint, CancellationToken token)
         {
-            long total = (long)values.Length * Passes;
+            int activePasses = maxLcn <= 0xFFFFUL ? 1 : maxLcn <= 0xFFFF_FFFFUL ? 2 : maxLcn <= 0xFFFF_FFFF_FFFFUL ? 3 : Passes;
+            long total = (long)values.Length * activePasses;
             progress?.Invoke(0, total);
             if (values.Length < 2) { progress?.Invoke(total, total); return; }
             if (values.Length < 4096)
@@ -144,36 +148,46 @@ internal sealed class PackPlanningState
                 progress?.Invoke(total, total); return;
             }
 
-            var scratch = ArrayPool<PackSource>.Shared.Rent(values.Length);
+            int len = values.Length;
+            var scratch = ArrayPool<PackSource>.Shared.Rent(len);
             var counts = ArrayPool<int>.Shared.Rent(Radix);
             try
             {
                 PackSource[] input = values, output = scratch;
-                for (int pass = 0; pass < Passes; pass++)
+                Span<int> countsSpan = counts.AsSpan(0, Radix);
+                for (int pass = 0; pass < activePasses; pass++)
                 {
                     token.ThrowIfCancellationRequested(); checkpoint();
-                    Array.Clear(counts, 0, Radix);
+                    countsSpan.Clear();
                     int shift = pass * 16;
-                    for (int index = 0; index < values.Length; index++)
+                    ReadOnlySpan<PackSource> inSpan = input.AsSpan(0, len);
+                    Span<PackSource> outSpan = output.AsSpan(0, len);
+                    for (int blockStart = 0; blockStart < len; blockStart += 1 << 20)
                     {
-                        counts[(int)(((ulong)input[index].Lcn >> shift) & 0xFFFF)]++;
-                        if ((index & 0xFFFFF) == 0) token.ThrowIfCancellationRequested();
+                        token.ThrowIfCancellationRequested();
+                        int blockEnd = Math.Min(len, blockStart + (1 << 20));
+                        for (int index = blockStart; index < blockEnd; index++)
+                            countsSpan[(int)(((ulong)inSpan[index].Lcn >> shift) & 0xFFFF)]++;
                     }
                     int offset = 0;
                     for (int bucket = 0; bucket < Radix; bucket++)
                     {
-                        int count = counts[bucket]; counts[bucket] = offset; offset += count;
+                        int count = countsSpan[bucket]; countsSpan[bucket] = offset; offset += count;
                     }
-                    for (int index = 0; index < values.Length; index++)
+                    for (int blockStart = 0; blockStart < len; blockStart += 1 << 20)
                     {
-                        var value = input[index];
-                        output[counts[(int)(((ulong)value.Lcn >> shift) & 0xFFFF)]++] = value;
-                        if ((index & 0xFFFFF) == 0) token.ThrowIfCancellationRequested();
+                        token.ThrowIfCancellationRequested();
+                        int blockEnd = Math.Min(len, blockStart + (1 << 20));
+                        for (int index = blockStart; index < blockEnd; index++)
+                        {
+                            var value = inSpan[index];
+                            outSpan[countsSpan[(int)(((ulong)value.Lcn >> shift) & 0xFFFF)]++] = value;
+                        }
                     }
                     (input, output) = (output, input);
-                    progress?.Invoke((long)(pass + 1) * values.Length, total);
+                    progress?.Invoke((long)(pass + 1) * len, total);
                 }
-                if (!ReferenceEquals(input, values)) input.AsSpan(0, values.Length).CopyTo(values);
+                if (!ReferenceEquals(input, values)) input.AsSpan(0, len).CopyTo(values);
             }
             finally
             {

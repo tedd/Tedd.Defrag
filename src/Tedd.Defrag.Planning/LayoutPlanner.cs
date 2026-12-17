@@ -30,20 +30,6 @@ public sealed class LayoutPlanner
             lastReport = watch.ElapsedMilliseconds;
         }
         var rules = new PathRules(request.SelectedPaths, request.Exclusions);
-        IEnumerable<ClusterRange> Ranges()
-        {
-            foreach (var range in BitmapOperations.FreeRanges(layout.Bitmap, layout.TotalClusters, cancellationToken,
-                n => { Checkpoint(); Report("Indexing free space", n, layout.TotalClusters, "clusters"); }))
-            {
-                // Exclude the growth reservation while indexing, avoiding a second bitmap scan.
-                if (layout.MftZone.Length == 0 || range.End <= layout.MftZone.Start || range.Start >= layout.MftZone.End) yield return range;
-                else
-                {
-                    if (range.Start < layout.MftZone.Start) yield return new(range.Start, layout.MftZone.Start - range.Start);
-                    if (range.End > layout.MftZone.End) yield return new(layout.MftZone.End, range.End - layout.MftZone.End);
-                }
-            }
-        }
 
         if (request.Operation == Operation.Pack)
         {
@@ -51,7 +37,10 @@ public sealed class LayoutPlanner
             if (pack == null)
             {
                 Report("Indexing free space", 0, layout.TotalClusters, "clusters", force: true);
-                var destinations = Ranges().ToArray();
+                var destList = new List<ClusterRange>(4096);
+                BitmapOperations.CollectFreeRanges(layout.Bitmap, layout.TotalClusters, destList, layout.MftZone,
+                    cancellationToken, n => { Checkpoint(); Report("Indexing free space", n, layout.TotalClusters, "clusters"); });
+                var destinations = destList.ToArray();
                 Report("Indexing physical extents", 0, layout.Files.Length, "files", force: true);
                 pack = PackPlanningState.Create(layout, request, rules, session?.BlockedFiles, destinations,
                     done => Report("Indexing physical extents", done, layout.Files.Length, "files"),
@@ -75,7 +64,8 @@ public sealed class LayoutPlanner
         if (free == null)
         {
             Report("Indexing free space", 0, layout.TotalClusters, "clusters", force: true);
-            free = new FreeSpaceIndex(Ranges());
+            free = FreeSpaceIndex.CreateFromBitmap(layout.Bitmap, layout.TotalClusters, layout.MftZone,
+                cancellationToken, n => { Checkpoint(); Report("Indexing free space", n, layout.TotalClusters, "clusters"); });
             if (retainFreeSpace) session!.RememberFreeSpace(layout.Files, request.Operation, free, layout.MftZone);
         }
         else Report("Free-space index ready", 1, 1, "allocation index", active: 0, peak: 0, force: true);
@@ -91,8 +81,10 @@ public sealed class LayoutPlanner
             Report("Continuing relocation plan", 0, 0, "streams", active: 0, peak: 0, force: true);
             return RelocationBatch(activePlan);
         }
-        bool ordered = request.Operation is Operation.Alphabetical or Operation.Size or Operation.Created or Operation.Modified or Operation.Extension or Operation.DirectoryLocality;
-        bool reusableOrder = session != null && request.Operation != Operation.PackAndDefrag;
+        // Pack and defragment is a fixed placement in current physical order: every eligible
+        // stream gets one contiguous goal at the lowest range that holds it.
+        bool ordered = request.Operation is Operation.Alphabetical or Operation.Size or Operation.Created or Operation.Modified or Operation.Extension or Operation.DirectoryLocality or Operation.PackAndDefrag;
+        bool reusableOrder = session != null;
         int[]? rememberedOrder = reusableOrder && session != null ? session.CandidateOrder(layout.Files, request.Operation) : null;
         using var orderOwner = rememberedOrder == null ? new PooledBuffer<int>(layout.Files.Length) : null;
         int[] order;
@@ -128,7 +120,7 @@ public sealed class LayoutPlanner
                 fileIndices = ArrayPool<int>.Shared.Rent(Math.Max(1, orderCount));
                 orderOwner.Span.CopyTo(fileIndices);
                 for (int position = 0; position < orderCount; position++) orderOwner.Array[position] = position;
-                if (request.Operation is Operation.Size or Operation.Created or Operation.Modified or Operation.PrepareShrink)
+                if (request.Operation is Operation.Size or Operation.Created or Operation.Modified or Operation.PrepareShrink or Operation.PackAndDefrag)
                 {
                     integerKeys = ArrayPool<long>.Shared.Rent(Math.Max(1, orderCount));
                     descendingInteger = request.Operation == Operation.PrepareShrink;
@@ -140,6 +132,7 @@ public sealed class LayoutPlanner
                             Operation.Size => file.Size,
                             Operation.Created => file.CreatedUtcTicks,
                             Operation.Modified => file.ModifiedUtcTicks,
+                            Operation.PackAndDefrag => LowestLcn(file),
                             _ => HighestLcn(file)
                         };
                     }
@@ -163,17 +156,41 @@ public sealed class LayoutPlanner
                     for (int position = 0; position < orderCount; position++) scoreKeys[position] = Score(layout.Files[fileIndices[position]]);
                 }
 
-                ParallelOrder.Sort(orderOwner.Array, orderCount, workers, (a, b) =>
+                Comparison<int> comparison;
+                if (integerKeys != null)
                 {
-                    int comparison = integerKeys != null
-                        ? descendingInteger ? integerKeys[b].CompareTo(integerKeys[a]) : integerKeys[a].CompareTo(integerKeys[b])
-                        : scoreKeys != null ? scoreKeys[b].CompareTo(scoreKeys[a])
-                        : StringComparer.OrdinalIgnoreCase.Compare(textKeys![a], textKeys[b]);
-                    if (comparison == 0 && pathKeys != null && !ReferenceEquals(textKeys, pathKeys))
-                        comparison = StringComparer.OrdinalIgnoreCase.Compare(pathKeys[a], pathKeys[b]);
-                    // Stable ties are required when a pass resumes in a later batch.
-                    return comparison != 0 ? comparison : fileIndices[a].CompareTo(fileIndices[b]);
-                }, (done, active, peak) => Report("Sorting candidates", done, sortWork, "sort / merge entries", active, peak), Checkpoint, cancellationToken);
+                    var keys = integerKeys;
+                    var indices = fileIndices;
+                    comparison = descendingInteger
+                        ? (a, b) => { int c = keys[b].CompareTo(keys[a]); return c != 0 ? c : indices[a].CompareTo(indices[b]); }
+                        : (a, b) => { int c = keys[a].CompareTo(keys[b]); return c != 0 ? c : indices[a].CompareTo(indices[b]); };
+                }
+                else if (scoreKeys != null)
+                {
+                    var keys = scoreKeys;
+                    var indices = fileIndices;
+                    comparison = (a, b) => { int c = keys[b].CompareTo(keys[a]); return c != 0 ? c : indices[a].CompareTo(indices[b]); };
+                }
+                else if (ReferenceEquals(textKeys, pathKeys))
+                {
+                    var keys = pathKeys!;
+                    var indices = fileIndices;
+                    comparison = (a, b) => { int c = StringComparer.OrdinalIgnoreCase.Compare(keys[a], keys[b]); return c != 0 ? c : indices[a].CompareTo(indices[b]); };
+                }
+                else
+                {
+                    var tKeys = textKeys!;
+                    var pKeys = pathKeys!;
+                    var indices = fileIndices;
+                    comparison = (a, b) =>
+                    {
+                        int c = StringComparer.OrdinalIgnoreCase.Compare(tKeys[a], tKeys[b]);
+                        if (c == 0) c = StringComparer.OrdinalIgnoreCase.Compare(pKeys[a], pKeys[b]);
+                        return c != 0 ? c : indices[a].CompareTo(indices[b]);
+                    };
+                }
+                ParallelOrder.Sort(orderOwner.Array, orderCount, workers, comparison,
+                    (done, active, peak) => Report("Sorting candidates", done, sortWork, "sort / merge entries", active, peak), Checkpoint, cancellationToken);
                 for (int position = 0; position < orderCount; position++) orderOwner.Array[position] = fileIndices[orderOwner.Array[position]];
             }
             finally
@@ -195,13 +212,16 @@ public sealed class LayoutPlanner
         {
             Report("Calculating fixed placements", 0, orderCount, "files", force: true);
             var relocationPlan = new RelocationPlanningState(layout, order, orderCount, free, rules,
-                session?.BlockedFiles, Checkpoint, previous: previousPlan);
+                session?.BlockedFiles, Checkpoint, previous: previousPlan, packing: request.Operation == Operation.PackAndDefrag);
             if (session != null) session.RelocationPlan = relocationPlan;
             return RelocationBatch(relocationPlan);
         }
         using var moves = new PooledBuffer<PlannedMove>(maximumMoves);
         long planned = 0;
         int blocked = 0, considered = 0;
+        Span<long> anchorKeys = stackalloc long[16];
+        Span<long> anchorCounts = stackalloc long[16];
+        Dictionary<long, long>? overflowAnchors = null;
         Report(request.Operation == Operation.MinimumWrite && rememberedOrder != null ? "Continuing minimum-write plan" : "Reserving destinations",
             0, orderCount, "files", force: true);
         for (int position = 0; position < orderCount; position++)
@@ -255,28 +275,83 @@ public sealed class LayoutPlanner
             }
             else
             {
-                if (request.Operation != Operation.PackAndDefrag && extents.Length < 2) continue;
+                if (extents.Length < 2) continue;
                 long anchorTarget = -1, anchorClusters = 0;
                 if (extents.Length > 1)
                 {
-                    var anchors = new Dictionary<long, long>();
+                    int anchorCount = 0;
+                    bool overflowed = false;
                     foreach (var extent in extents)
                     {
                         long anchor = extent.Lcn - extent.Vcn;
-                        if (anchor >= 0) anchors[anchor] = anchors.GetValueOrDefault(anchor) + extent.Length;
-                    }
-                    foreach (var (anchor, preserved) in anchors.OrderByDescending(item => item.Value))
-                    {
-                        if (total - preserved > remaining) continue;
-                        long required = 0; bool fits = true;
-                        foreach (var extent in extents)
+                        if (anchor < 0) continue;
+                        if (!overflowed)
                         {
-                            if (extent.Lcn == anchor + extent.Vcn) continue;
-                            if (!free.Contains(anchor + extent.Vcn, extent.Length)) { fits = false; break; }
-                            required += (extent.Length - 1) / chunk + 1;
+                            int found = -1;
+                            for (int a = 0; a < anchorCount; a++)
+                                if (anchorKeys[a] == anchor) { found = a; break; }
+                            if (found >= 0) anchorCounts[found] += extent.Length;
+                            else if (anchorCount < 16) { anchorKeys[anchorCount] = anchor; anchorCounts[anchorCount] = extent.Length; anchorCount++; }
+                            else
+                            {
+                                overflowAnchors ??= new Dictionary<long, long>(32);
+                                overflowAnchors.Clear();
+                                for (int a = 0; a < anchorCount; a++) overflowAnchors[anchorKeys[a]] = anchorCounts[a];
+                                overflowAnchors[anchor] = overflowAnchors.GetValueOrDefault(anchor) + extent.Length;
+                                overflowed = true;
+                            }
                         }
-                        if (!fits || required > maximumMoves - moves.Count) continue;
-                        anchorTarget = anchor; anchorClusters = preserved; break;
+                        else
+                        {
+                            overflowAnchors![anchor] = overflowAnchors.GetValueOrDefault(anchor) + extent.Length;
+                        }
+                    }
+                    if (!overflowed)
+                    {
+                        // Sort descending by preserved clusters (tiny N <= 16, zero alloc).
+                        for (int a = 1; a < anchorCount; a++)
+                        {
+                            long key = anchorKeys[a], cnt = anchorCounts[a];
+                            int b = a - 1;
+                            while (b >= 0 && anchorCounts[b] < cnt)
+                            {
+                                anchorKeys[b + 1] = anchorKeys[b];
+                                anchorCounts[b + 1] = anchorCounts[b];
+                                b--;
+                            }
+                            anchorKeys[b + 1] = key;
+                            anchorCounts[b + 1] = cnt;
+                        }
+                        for (int a = 0; a < anchorCount; a++)
+                        {
+                            long anchor = anchorKeys[a], preserved = anchorCounts[a];
+                            if (total - preserved > remaining) continue;
+                            long required = 0; bool fits = true;
+                            foreach (var extent in extents)
+                            {
+                                if (extent.Lcn == anchor + extent.Vcn) continue;
+                                if (!free.Contains(anchor + extent.Vcn, extent.Length)) { fits = false; break; }
+                                required += (extent.Length - 1) / chunk + 1;
+                            }
+                            if (!fits || required > maximumMoves - moves.Count) continue;
+                            anchorTarget = anchor; anchorClusters = preserved; break;
+                        }
+                    }
+                    else
+                    {
+                        foreach (var (anchor, preserved) in overflowAnchors!.OrderByDescending(item => item.Value))
+                        {
+                            if (total - preserved > remaining) continue;
+                            long required = 0; bool fits = true;
+                            foreach (var extent in extents)
+                            {
+                                if (extent.Lcn == anchor + extent.Vcn) continue;
+                                if (!free.Contains(anchor + extent.Vcn, extent.Length)) { fits = false; break; }
+                                required += (extent.Length - 1) / chunk + 1;
+                            }
+                            if (!fits || required > maximumMoves - moves.Count) continue;
+                            anchorTarget = anchor; anchorClusters = preserved; break;
+                        }
                     }
                 }
                 if (anchorTarget >= 0 && anchorClusters > 0)
@@ -289,8 +364,7 @@ public sealed class LayoutPlanner
                 }
                 else if (total <= remaining)
                 {
-                    long before = request.Operation == Operation.PackAndDefrag ? extents.Min(e => e.Lcn) : long.MaxValue;
-                    long target = free.FindFirstFit(total, before);
+                    long target = free.FindFirstFit(total);
                     long requiredMoves = 0;
                     foreach (var extent in extents) requiredMoves += (extent.Length - 1) / chunk + 1;
                     if (target < 0 || requiredMoves > maximumMoves - moves.Count) { blocked++; continue; }
@@ -311,7 +385,7 @@ public sealed class LayoutPlanner
             if (moves.Count >= maximumMoves || remaining <= 0) break;
         }
         bool fragmentedTarget = false;
-        bool canRelocateBlockers = request.Operation is Operation.MinimumWrite or Operation.FilesOnly or Operation.PackAndDefrag or Operation.OptimizeMft or Operation.DirectoryIndexes;
+        bool canRelocateBlockers = request.Operation is Operation.MinimumWrite or Operation.FilesOnly or Operation.OptimizeMft or Operation.DirectoryIndexes;
         if (canRelocateBlockers && moves.Count == 0 && remaining > 0)
             for (int position = 0; position < orderCount; position++)
             {
@@ -361,6 +435,13 @@ public sealed class LayoutPlanner
             if (file.Size < request.MinimumFileBytes || request.MaximumFileBytes > 0 && file.Size > request.MaximumFileBytes) return false;
             return request.Operation is not (Operation.MinimumWrite or Operation.FilesOnly) || file.Extents.Length >= request.MinimumFragments;
         }
+    }
+    private static long LowestLcn(FileLayout file)
+    {
+        long lowest = long.MaxValue;
+        foreach (var extent in file.Extents)
+            if (!extent.IsSparse) lowest = Math.Min(lowest, extent.Lcn);
+        return lowest;
     }
     private static long HighestLcn(FileLayout file)
     {

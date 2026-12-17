@@ -16,7 +16,12 @@ public sealed class PathRules
         _excluded = Compile(excluded);
     }
 
-    public static string Normalize(string path) => path.Replace('/', '\\').TrimEnd('\\');
+    public static string Normalize(string path)
+    {
+        if (path.Length == 0) return path;
+        if (!path.Contains('/') && path[^1] != '\\') return path;
+        return path.Replace('/', '\\').TrimEnd('\\');
+    }
     public static void Validate(PathRule? rule)
     {
         ValidateShape(rule);
@@ -24,6 +29,8 @@ public sealed class PathRules
         catch (ArgumentException exception) { throw new ArgumentException("Invalid file rule.", exception); }
     }
 
+    public bool HasExclusions => _excluded.Length > 0;
+    public bool HasSelections => _selected.Length > 0;
     public bool IsExcluded(string path) => MatchesAny(_excluded, path, timeoutMatches: true);
     public bool IsSelected(string path) => _selected.Length == 0 || MatchesAny(_selected, path, timeoutMatches: false);
 
@@ -53,6 +60,7 @@ public sealed class PathRules
 
     private static bool MatchesAny(CompiledRule[] rules, string path, bool timeoutMatches)
     {
+        if (rules.Length == 0) return false;
         string normalized = Normalize(path);
         foreach (var rule in rules)
         {

@@ -114,7 +114,10 @@ public sealed class RawMftScanner
                 }
             }
         }
-        var cache = new Dictionary<ulong, string>(); var rules = new PathRules(request.SelectedPaths, request.Exclusions);
+        var cache = new Dictionary<ulong, string>(records.Count); var rules = new PathRules(request.SelectedPaths, request.Exclusions);
+        string rootTrimmed = volume.Info.Root.TrimEnd('\\');
+        string unresolvedPath = volume.Info.Root + "<unresolved>";
+        bool hasExclusions = rules.HasExclusions;
         var files = new List<FileLayout>(records.Count);
         int resolved = 0;
         foreach (var (id, record) in records)
@@ -134,11 +137,17 @@ public sealed class RawMftScanner
             }
             string path = Resolve(id, 0); StreamFlags flags = record.Flags;
             if (path.Contains("<unresolved>", StringComparison.Ordinal)) flags |= StreamFlags.Incomplete;
-            if (rules.IsExcluded(path)) flags |= StreamFlags.Excluded;
-            foreach (var name in record.Names)
+            if (hasExclusions)
             {
-                string alias = Resolve(name.ParentId, 0).TrimEnd('\\') + "\\" + name.Name;
-                if (rules.IsExcluded(alias)) flags |= StreamFlags.Excluded;
+                if (rules.IsExcluded(path)) flags |= StreamFlags.Excluded;
+                else
+                {
+                    foreach (var name in record.Names)
+                    {
+                        string alias = Resolve(name.ParentId, 0).TrimEnd('\\') + "\\" + name.Name;
+                        if (rules.IsExcluded(alias)) { flags |= StreamFlags.Excluded; break; }
+                    }
+                }
             }
             foreach (var stream in record.Streams)
             {
@@ -167,11 +176,16 @@ public sealed class RawMftScanner
         NtfsRecord Parse(byte[] data, long n) => NtfsRecordParser.TryParseFileSystemRecord(data, n, volume.TotalClusters, out var r) ? r! : throw new IOException($"Invalid MFT record {n} returned by NTFS (record size {volume.RecordSize}, total clusters {volume.TotalClusters}).");
         string Resolve(ulong id, int depth)
         {
-            if ((id & 0xFFFFFFFFFFFF) == 5) return volume.Info.Root.TrimEnd('\\');
-            if (depth > 128 || !records.TryGetValue(id, out var r)) return volume.Info.Root + "<unresolved>";
+            if ((id & 0xFFFFFFFFFFFF) == 5) return rootTrimmed;
+            if (depth > 128 || !records.TryGetValue(id, out var r)) return unresolvedPath;
             if (cache.TryGetValue(id, out var cached)) return cached;
-            var name = r.Names.FirstOrDefault(n => n.Namespace != 2) ?? r.Names.FirstOrDefault();
-            if (name == null) return volume.Info.Root + "<unresolved>";
+            NtfsName? name = null;
+            foreach (var candidate in r.Names)
+            {
+                if (candidate.Namespace != 2) { name = candidate; break; }
+                name ??= candidate;
+            }
+            if (name == null) return unresolvedPath;
             string result = Resolve(name.ParentId, depth + 1) + "\\" + name.Name;
             cache[id] = result; return result;
         }
@@ -222,6 +236,18 @@ public sealed class RawMftScanner
     public static Extent[] MergeAdjacent(Extent[] extents)
     {
         if (extents.Length < 2) return extents;
+        bool anyMerge = false;
+        for (int i = 1; i < extents.Length; i++)
+        {
+            var prev = extents[i - 1];
+            var cur = extents[i];
+            if (!cur.IsSparse && prev.End == cur.Lcn && prev.Vcn + prev.Length == cur.Vcn)
+            {
+                anyMerge = true;
+                break;
+            }
+        }
+        if (!anyMerge) return extents;
         var result = new List<Extent>(extents.Length);
         foreach (var e in extents)
         {
