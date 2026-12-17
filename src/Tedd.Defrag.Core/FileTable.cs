@@ -12,6 +12,8 @@ public sealed class FileTable
     private FileEntry[] _entries;
     private long[]? _createdTicks;
     private long[]? _modifiedTicks;
+    private long[]? _compressedAllocatedSizes;
+    private int _compressedAllocatedCount;
     private int _count;
 
     public FileTable(ReadOnlySpan<char> root, int initialFileCapacity = 1024, int initialDirectoryCapacity = 256,
@@ -25,7 +27,7 @@ public sealed class FileTable
     }
 
     private FileTable(PathTree paths, StringSlab strings, ExtentSlab extents, FileEntry[] entries, int count,
-        long[]? createdTicks, long[]? modifiedTicks)
+        long[]? createdTicks, long[]? modifiedTicks, long[]? compressedAllocatedSizes, int compressedAllocatedCount)
     {
         Paths = paths;
         Strings = strings;
@@ -34,6 +36,8 @@ public sealed class FileTable
         _count = count;
         _createdTicks = createdTicks;
         _modifiedTicks = modifiedTicks;
+        _compressedAllocatedSizes = compressedAllocatedSizes;
+        _compressedAllocatedCount = compressedAllocatedCount;
     }
 
     public PathTree Paths { get; }
@@ -152,6 +156,46 @@ public sealed class FileTable
         _entries[index].Size = size;
     }
 
+    /// <summary>Records MFT-observed compression metadata and optional allocated byte size for a file entry.</summary>
+    public void SetCompressionMetadata(int index, FileCompressionKind kind, long allocatedBytes = -1)
+    {
+        if ((uint)index >= (uint)_count) throw new ArgumentOutOfRangeException(nameof(index));
+        ref FileEntry entry = ref _entries[index];
+        entry.CompressionKind = kind;
+        if (allocatedBytes >= 0)
+        {
+            if (entry.CompressedSizeIndex >= 0)
+            {
+                _compressedAllocatedSizes![entry.CompressedSizeIndex] = allocatedBytes;
+            }
+            else
+            {
+                if (_compressedAllocatedSizes == null)
+                    _compressedAllocatedSizes = new long[256];
+                else if (_compressedAllocatedCount == _compressedAllocatedSizes.Length)
+                    Array.Resize(ref _compressedAllocatedSizes, checked(_compressedAllocatedSizes.Length * 2));
+
+                int slot = _compressedAllocatedCount++;
+                _compressedAllocatedSizes[slot] = allocatedBytes;
+                entry.CompressedSizeIndex = slot;
+            }
+        }
+    }
+
+    /// <summary>Returns the MFT-observed compressed/allocated byte size for a file entry, if recorded.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryGetCompressedAllocatedSize(int index, out long allocatedBytes)
+    {
+        int slot = this[index].CompressedSizeIndex;
+        if (slot >= 0)
+        {
+            allocatedBytes = _compressedAllocatedSizes![slot];
+            return true;
+        }
+        allocatedBytes = 0;
+        return false;
+    }
+
     /// <summary>
     /// Creates an isolated mutable snapshot for UI/explorer queries.
     /// Shares the immutable <see cref="Paths"/> and <see cref="Strings"/> arenas with zero copying,
@@ -163,7 +207,8 @@ public sealed class FileTable
         Array.Copy(_entries, entriesCopy, _count);
         long[]? createdCopy = _createdTicks != null ? _createdTicks.AsSpan(0, _count).ToArray() : null;
         long[]? modifiedCopy = _modifiedTicks != null ? _modifiedTicks.AsSpan(0, _count).ToArray() : null;
-        return new FileTable(Paths, Strings, Extents.Clone(), entriesCopy, _count, createdCopy, modifiedCopy);
+        long[]? compCopy = _compressedAllocatedSizes != null ? _compressedAllocatedSizes.AsSpan(0, _compressedAllocatedCount).ToArray() : null;
+        return new FileTable(Paths, Strings, Extents.Clone(), entriesCopy, _count, createdCopy, modifiedCopy, compCopy, _compressedAllocatedCount);
     }
 
     /// <summary>Materializes a legacy <see cref="FileLayout"/> record for a single entry.</summary>

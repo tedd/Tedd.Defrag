@@ -5,6 +5,7 @@ GetFileInformationByHandle
 GetFinalPathNameByHandle
 GetVolumeNameForVolumeMountPoint
 GetDiskFreeSpace
+GetFileAttributes
 GetCompressedFileSize
 GetShortPathName
 SetThreadExecutionState

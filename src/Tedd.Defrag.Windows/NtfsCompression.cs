@@ -1,11 +1,15 @@
+using System.Buffers;
 using System.Buffers.Binary;
+using System.Collections.Frozen;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using Microsoft.Win32.SafeHandles;
 using Tedd.Defrag.Core;
 using Windows.Win32;
+using Windows.Win32.Foundation;
 using Windows.Win32.System.Power;
 
 namespace Tedd.Defrag.Windows;
@@ -38,8 +42,7 @@ public static class NtfsCompression
             throw new NotSupportedException($"Compression targets require NTFS; {volume.Root} uses {volume.FileSystem}.");
 
         var warnings = new List<string>();
-        string[] excludedExtensions = request.CompressionExcludedExtensions.Select(CompressionFileTypes.Normalize)
-            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var excludedExtensions = new ExcludedExtensionMatcher(request.CompressionExcludedExtensions);
         int matched = 0, changed = 0, skipped = 0, failed = 0;
         long bytesTotal = 0, bytesProcessed = 0, bytesSaved = 0;
         var active = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
@@ -49,7 +52,7 @@ public static class NtfsCompression
         Report("Finding compression candidates", null);
         foreach (var candidate in Enumerate(request.CompressionTargets, volume.Root, warnings, checkpoint, token))
         {
-            if (IsFileTypeExcluded(candidate.Path, excludedExtensions)) continue;
+            if (excludedExtensions.IsExcluded(candidate.Path)) continue;
             long size = 0;
             try { size = Math.Max(0, new FileInfo(candidate.Path).Length); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException)
@@ -132,8 +135,59 @@ public static class NtfsCompression
         }
     }
 
-    internal static bool IsFileTypeExcluded(string path, IEnumerable<string> extensions) =>
-        extensions.Any(extension => path.EndsWith(extension, StringComparison.OrdinalIgnoreCase));
+    internal static bool IsFileTypeExcluded(string path, IEnumerable<string> extensions)
+    {
+        if (extensions is string[] arr)
+            return IsFileTypeExcluded(path.AsSpan(), arr);
+        ReadOnlySpan<char> pathSpan = path.AsSpan();
+        foreach (string extension in extensions)
+            if (pathSpan.EndsWith(extension.AsSpan(), StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    private static bool IsFileTypeExcluded(ReadOnlySpan<char> path, string[] extensions)
+    {
+        for (int i = 0; i < extensions.Length; i++)
+            if (path.EndsWith(extensions[i].AsSpan(), StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    private sealed class ExcludedExtensionMatcher
+    {
+        private readonly FrozenSet<string>? _singleDot;
+        private readonly string[] _multiDot;
+
+        public ExcludedExtensionMatcher(IEnumerable<string> extensions)
+        {
+            var single = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var multi = new List<string>();
+            foreach (string raw in extensions)
+            {
+                string ext = CompressionFileTypes.Normalize(raw);
+                if (ext.IndexOf('.', 1) >= 0) multi.Add(ext);
+                else single.Add(ext);
+            }
+            _singleDot = single.Count > 0 ? single.ToFrozenSet(StringComparer.OrdinalIgnoreCase) : null;
+            _multiDot = multi.Count > 0 ? multi.Distinct(StringComparer.OrdinalIgnoreCase).ToArray() : [];
+        }
+
+        public bool IsExcluded(ReadOnlySpan<char> path)
+        {
+            if (_singleDot != null)
+            {
+                int dot = path.LastIndexOf('.');
+                if (dot >= 0 && path.Slice(dot).IndexOfAny('\\', '/') < 0)
+                {
+                    if (_singleDot.GetAlternateLookup<ReadOnlySpan<char>>().Contains(path.Slice(dot)))
+                        return true;
+                }
+            }
+            for (int i = 0; i < _multiDot.Length; i++)
+                if (path.EndsWith(_multiDot[i].AsSpan(), StringComparison.OrdinalIgnoreCase))
+                    return true;
+            return false;
+        }
+    }
 
     private static IEnumerable<(string Path, CompressionMode Mode)> Enumerate(CompressionTarget[] targets, string root,
         List<string> warnings, Action checkpoint, CancellationToken token)
@@ -281,91 +335,359 @@ public static class NtfsCompression
 public static class CompressionInventory
 {
     internal const int MaximumFiles = 500;
+    private const int ParallelFallbackThreshold = 64;
 
     public static CompressionInventoryResult Read(VolumeLayout layout, Action checkpoint, CancellationToken token,
         Action<WorkProgress>? progress = null)
     {
-        if (!layout.Volume.FileSystem.Equals("NTFS", StringComparison.OrdinalIgnoreCase) || !HasAnyCandidate(layout.Table))
+        if (!layout.Volume.FileSystem.Equals("NTFS", StringComparison.OrdinalIgnoreCase))
         {
             progress?.Invoke(new("Compression inventory complete", 0, 0, "files"));
             return CompressionInventoryResult.Empty;
         }
-        var platform = new NativeCompressionPlatform(layout.Volume.Root);
-        return Read(layout, platform.InspectState, platform.GetAllocatedSize, checkpoint, token, progress);
+
+        var watch = Stopwatch.StartNew();
+        FileTable table = layout.Table;
+        int tableCount = table.Count;
+        if (tableCount == 0)
+        {
+            progress?.Invoke(new("Compression inventory complete", 0, 0, "files"));
+            return CompressionInventoryResult.Empty;
+        }
+
+        int totalFiles = 0;
+        long totalSize = 0, totalSaved = 0;
+        int mftCandidates = 0;
+        int[]? fallbackIndices = null;
+        int fallbackCount = 0;
+        var top = new TopCompressedHeap(MaximumFiles);
+        var seenIds = new PooledUlongSet(256);
+        var unresolvedCache = new UnresolvedDirCache(table.Paths);
+        try
+        {
+            for (int i = 0; i < tableCount; i++)
+            {
+                if ((i & 4095) == 0) token.ThrowIfCancellationRequested();
+                ref readonly FileEntry file = ref table[i];
+                if (!file.StreamName.IsEmpty) continue;
+                StreamFlags flags = file.Flags;
+                if ((flags & (StreamFlags.Compressed | StreamFlags.ReparsePoint)) == 0) continue;
+                if ((flags & (StreamFlags.Directory | StreamFlags.Incomplete)) != 0) continue;
+                if (unresolvedCache.IsUnresolved(file.Path)) continue;
+                if (!seenIds.Add(file.FileId)) continue;
+
+                FileCompressionKind kind = file.CompressionKind;
+                if (kind == FileCompressionKind.NotCompressed)
+                {
+                    mftCandidates++;
+                    continue;
+                }
+                if (kind != FileCompressionKind.Unknown && table.TryGetCompressedAllocatedSize(i, out long allocated))
+                {
+                    mftCandidates++;
+                    CompressionFileState state = FromCompressionKind(kind);
+                    long size = file.Size;
+                    long saved = Math.Max(0, size - allocated);
+                    totalFiles++;
+                    totalSize = checked(totalSize + size);
+                    totalSaved = checked(totalSaved + saved);
+                    top.TryAdd(table, new TopCompressedEntry(i, size, saved, state));
+                    continue;
+                }
+
+                if (fallbackIndices == null)
+                    fallbackIndices = ArrayPool<int>.Shared.Rent(256);
+                else if (fallbackCount == fallbackIndices.Length)
+                {
+                    int[] bigger = ArrayPool<int>.Shared.Rent(fallbackIndices.Length * 2);
+                    fallbackIndices.AsSpan(0, fallbackCount).CopyTo(bigger);
+                    ArrayPool<int>.Shared.Return(fallbackIndices);
+                    fallbackIndices = bigger;
+                }
+                fallbackIndices[fallbackCount++] = i;
+            }
+        }
+        finally
+        {
+            seenIds.Dispose();
+            unresolvedCache.Dispose();
+        }
+
+        int totalCandidates = mftCandidates + fallbackCount;
+        if (totalCandidates == 0)
+        {
+            top.Dispose();
+            if (fallbackIndices != null) ArrayPool<int>.Shared.Return(fallbackIndices);
+            progress?.Invoke(new("Compression inventory complete", 0, 0, "files"));
+            return CompressionInventoryResult.Empty;
+        }
+
+        var warnings = new List<string>();
+        try
+        {
+            if (fallbackCount > 0)
+            {
+                var platform = new NativeCompressionPlatform(layout.Volume.Root);
+                int completed = mftCandidates;
+                long lastReport = -1000;
+                int workerCount = fallbackCount >= ParallelFallbackThreshold
+                    ? Math.Clamp(Environment.ProcessorCount, 2, 16)
+                    : 1;
+                object reportLock = new();
+
+                void ReportFallback(bool force = false)
+                {
+                    long elapsed = watch.ElapsedMilliseconds;
+                    if (!force && elapsed - Volatile.Read(ref lastReport) < 200) return;
+                    lock (reportLock)
+                    {
+                        elapsed = watch.ElapsedMilliseconds;
+                        if (!force && elapsed - lastReport < 200) return;
+                        int done = Volatile.Read(ref completed);
+                        bool finished = done == totalCandidates;
+                        progress?.Invoke(new(finished ? "Compression inventory complete" : "Inspecting compressed files",
+                            done, totalCandidates, "files", ActiveWorkers: finished ? 0 : workerCount,
+                            PeakWorkers: workerCount, ElapsedMilliseconds: elapsed));
+                        lastReport = elapsed;
+                    }
+                }
+
+                ReportFallback(true);
+
+                if (workerCount == 1)
+                {
+                    Span<int> indices = fallbackIndices.AsSpan(0, fallbackCount);
+                    for (int k = 0; k < indices.Length; k++)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        checkpoint();
+                        int index = indices[k];
+                        long size = table[index].Size;
+                        try
+                        {
+                            if (platform.TryInspectCompressed(table, index, out CompressionFileState state, out long allocated))
+                            {
+                                long saved = Math.Max(0, size - allocated);
+                                totalFiles++;
+                                totalSize = checked(totalSize + size);
+                                totalSaved = checked(totalSaved + saved);
+                                top.TryAdd(table, new TopCompressedEntry(index, size, saved, state));
+                            }
+                        }
+                        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception or COMException or NotSupportedException)
+                        {
+                            if (warnings.Count < 50) warnings.Add($"{table.FormatPath(index)}: compressed-size inspection failed: {error.Message}");
+                        }
+                        finally
+                        {
+                            completed++;
+                            ReportFallback(completed == totalCandidates);
+                        }
+                    }
+                }
+                else
+                {
+                    int next = -1;
+                    long lastCheckpoint = 0;
+                    object mergeLock = new();
+                    int[] capturedIndices = fallbackIndices!;
+                    int capturedCount = fallbackCount;
+                    Task[] tasks = new Task[workerCount];
+                    for (int w = 0; w < workerCount; w++)
+                    {
+                        tasks[w] = Task.Run(() =>
+                        {
+                            var localTop = new TopCompressedHeap(MaximumFiles);
+                            int localFiles = 0;
+                            long localSize = 0, localSaved = 0;
+                            try
+                            {
+                                while (true)
+                                {
+                                    int k = Interlocked.Increment(ref next);
+                                    if (k >= capturedCount) break;
+                                    token.ThrowIfCancellationRequested();
+                                    long now = watch.ElapsedMilliseconds;
+                                    if (now - Volatile.Read(ref lastCheckpoint) >= 100 &&
+                                        Interlocked.Exchange(ref lastCheckpoint, now) != now)
+                                    {
+                                        checkpoint();
+                                    }
+                                    int index = capturedIndices[k];
+                                    long size = table[index].Size;
+                                    try
+                                    {
+                                        if (platform.TryInspectCompressed(table, index, out CompressionFileState state, out long allocated))
+                                        {
+                                            long saved = Math.Max(0, size - allocated);
+                                            localFiles++;
+                                            localSize = checked(localSize + size);
+                                            localSaved = checked(localSaved + saved);
+                                            localTop.TryAdd(table, new TopCompressedEntry(index, size, saved, state));
+                                        }
+                                    }
+                                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception or COMException or NotSupportedException)
+                                    {
+                                        lock (mergeLock)
+                                        {
+                                            if (warnings.Count < 50)
+                                                warnings.Add($"{table.FormatPath(index)}: compressed-size inspection failed: {error.Message}");
+                                        }
+                                    }
+                                    finally
+                                    {
+                                        int done = Interlocked.Increment(ref completed);
+                                        ReportFallback(done == totalCandidates);
+                                    }
+                                }
+                                lock (mergeLock)
+                                {
+                                    totalFiles += localFiles;
+                                    totalSize = checked(totalSize + localSize);
+                                    totalSaved = checked(totalSaved + localSaved);
+                                    top.MergeFrom(table, ref localTop);
+                                }
+                            }
+                            finally
+                            {
+                                localTop.Dispose();
+                            }
+                        }, token);
+                    }
+                    Task.WhenAll(tasks).GetAwaiter().GetResult();
+                    checkpoint();
+                    ReportFallback(true);
+                }
+            }
+            else
+            {
+                checkpoint();
+                progress?.Invoke(new("Compression inventory complete", totalCandidates, totalCandidates, "files",
+                    ActiveWorkers: 0, PeakWorkers: 1, ElapsedMilliseconds: watch.ElapsedMilliseconds));
+            }
+
+            return new(top.Materialize(table), totalFiles, totalSize, totalSaved, warnings.ToArray());
+        }
+        finally
+        {
+            top.Dispose();
+            if (fallbackIndices != null) ArrayPool<int>.Shared.Return(fallbackIndices);
+        }
     }
 
     internal static CompressionInventoryResult Read(VolumeLayout layout, Func<string, CompressionFileState> getState,
         Func<string, long> getAllocatedSize, Action checkpoint, CancellationToken token, Action<WorkProgress>? progress = null)
     {
         var watch = Stopwatch.StartNew();
-        var table = layout.Table;
-        var seenIds = new HashSet<ulong>();
-        var candidateIndices = new List<int>();
-        for (int i = 0; i < table.Count; i++)
-            if (IsCandidate(table, i) && seenIds.Add(table[i].FileId)) candidateIndices.Add(i);
+        FileTable table = layout.Table;
+        int tableCount = table.Count;
+        int[] candidateIndices = ArrayPool<int>.Shared.Rent(Math.Max(256, tableCount >> 2));
+        int candidateCount = 0;
+        var seenIds = new PooledUlongSet(256);
+        var unresolvedCache = new UnresolvedDirCache(table.Paths);
+        try
+        {
+            for (int i = 0; i < tableCount; i++)
+            {
+                ref readonly FileEntry file = ref table[i];
+                if (!file.StreamName.IsEmpty) continue;
+                StreamFlags flags = file.Flags;
+                if ((flags & (StreamFlags.Compressed | StreamFlags.ReparsePoint)) == 0) continue;
+                if ((flags & (StreamFlags.Directory | StreamFlags.Incomplete)) != 0) continue;
+                if (unresolvedCache.IsUnresolved(file.Path)) continue;
+                if (!seenIds.Add(file.FileId)) continue;
+
+                if (candidateCount == candidateIndices.Length)
+                {
+                    int[] bigger = ArrayPool<int>.Shared.Rent(candidateIndices.Length * 2);
+                    candidateIndices.AsSpan(0, candidateCount).CopyTo(bigger);
+                    ArrayPool<int>.Shared.Return(candidateIndices);
+                    candidateIndices = bigger;
+                }
+                candidateIndices[candidateCount++] = i;
+            }
+        }
+        finally
+        {
+            seenIds.Dispose();
+            unresolvedCache.Dispose();
+        }
+
         int completed = 0;
         long lastReport = -1000;
-        var files = new List<CompressedFileSummary>();
+        var top = new TopCompressedHeap(MaximumFiles);
         var warnings = new List<string>();
+        int totalFiles = 0;
         long totalSize = 0, totalSaved = 0;
         Report(true);
-        foreach (int index in candidateIndices)
+        try
         {
-            token.ThrowIfCancellationRequested(); checkpoint();
-            string path = table.FormatPath(index);
-            long size = table[index].Size;
-            try
+            Span<int> indices = candidateIndices.AsSpan(0, candidateCount);
+            for (int k = 0; k < indices.Length; k++)
             {
-                CompressionFileState state = getState(path);
-                if (!state.IsCompressed) continue;
-                long allocated = getAllocatedSize(path);
-                long saved = Math.Max(0, size - allocated);
-                files.Add(new(path, TypeName(state), size, saved));
-                totalSize = checked(totalSize + size);
-                totalSaved = checked(totalSaved + saved);
+                token.ThrowIfCancellationRequested(); checkpoint();
+                int index = indices[k];
+                string path = table.FormatPath(index);
+                long size = table[index].Size;
+                try
+                {
+                    CompressionFileState state = getState(path);
+                    if (!state.IsCompressed) continue;
+                    long allocated = getAllocatedSize(path);
+                    long saved = Math.Max(0, size - allocated);
+                    totalFiles++;
+                    totalSize = checked(totalSize + size);
+                    totalSaved = checked(totalSaved + saved);
+                    top.TryAdd(table, new TopCompressedEntry(index, size, saved, state));
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception or COMException or NotSupportedException)
+                {
+                    if (warnings.Count < 50) warnings.Add($"{path}: compressed-size inspection failed: {error.Message}");
+                }
+                finally { completed++; Report(completed == candidateCount); }
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception or COMException or NotSupportedException)
-            {
-                if (warnings.Count < 50) warnings.Add($"{path}: compressed-size inspection failed: {error.Message}");
-            }
-            finally { completed++; Report(completed == candidateIndices.Count); }
+            return new(top.Materialize(table), totalFiles, totalSize, totalSaved, warnings.ToArray());
         }
-        return new(files.OrderByDescending(file => file.BytesSaved).ThenBy(file => file.Path, StringComparer.OrdinalIgnoreCase)
-            .Take(MaximumFiles).ToArray(), files.Count, totalSize, totalSaved, warnings.ToArray());
+        finally
+        {
+            top.Dispose();
+            ArrayPool<int>.Shared.Return(candidateIndices);
+        }
 
         void Report(bool force = false)
         {
             if (!force && watch.ElapsedMilliseconds - lastReport < 200) return;
-            bool finished = completed == candidateIndices.Count;
+            bool finished = completed == candidateCount;
             progress?.Invoke(new(finished ? "Compression inventory complete" : "Inspecting compressed files", completed,
-                candidateIndices.Count, "files", ActiveWorkers: finished ? 0 : 1, PeakWorkers: candidateIndices.Count > 0 ? 1 : 0,
+                candidateCount, "files", ActiveWorkers: finished ? 0 : 1, PeakWorkers: candidateCount > 0 ? 1 : 0,
                 ElapsedMilliseconds: watch.ElapsedMilliseconds));
             lastReport = watch.ElapsedMilliseconds;
         }
     }
 
-    private static bool HasAnyCandidate(FileTable table)
+    private static CompressionFileState FromCompressionKind(FileCompressionKind kind)
     {
-        for (int i = 0; i < table.Count; i++)
-            if (IsCandidate(table, i)) return true;
-        return false;
-    }
-
-    private static bool IsCandidate(FileTable table, int index)
-    {
-        ref readonly FileEntry file = ref table[index];
-        return file.StreamName.IsEmpty &&
-            (file.Flags & (StreamFlags.Compressed | StreamFlags.ReparsePoint)) != 0 &&
-            (file.Flags & (StreamFlags.Directory | StreamFlags.Incomplete)) == 0 &&
-            !table.FormatPath(index).Contains("<unresolved>", StringComparison.Ordinal);
+        bool ntfs = (kind & FileCompressionKind.NtfsFlag) != 0;
+        return (kind & FileCompressionKind.BaseMask) switch
+        {
+            FileCompressionKind.Ntfs => new(false, 0, 0, true),
+            FileCompressionKind.WofXpress4K => new(true, NativeCompressionPlatform.WofProviderFile, 0, ntfs),
+            FileCompressionKind.WofLzx => new(true, NativeCompressionPlatform.WofProviderFile, 1, ntfs),
+            FileCompressionKind.WofXpress8K => new(true, NativeCompressionPlatform.WofProviderFile, 2, ntfs),
+            FileCompressionKind.WofXpress16K => new(true, NativeCompressionPlatform.WofProviderFile, 3, ntfs),
+            FileCompressionKind.WofWim => new(true, NativeCompressionPlatform.WofProviderWim, 0, ntfs),
+            _ => default
+        };
     }
 
     private static string TypeName(CompressionFileState state)
     {
-        var types = new List<string>(2);
-        if (state.IsExternal)
+        if (!state.IsExternal)
+            return state.IsNtfsCompressed ? "NTFS" : string.Empty;
+
+        if (!state.IsNtfsCompressed)
         {
-            types.Add(state.Provider switch
+            return state.Provider switch
             {
                 NativeCompressionPlatform.WofProviderFile => state.Algorithm switch
                 {
@@ -377,10 +699,306 @@ public static class CompressionInventory
                 },
                 NativeCompressionPlatform.WofProviderWim => "WIM",
                 _ => $"WOF provider {state.Provider}"
-            });
+            };
         }
-        if (state.IsNtfsCompressed) types.Add("NTFS");
-        return string.Join(" + ", types);
+
+        return state.Provider switch
+        {
+            NativeCompressionPlatform.WofProviderFile => state.Algorithm switch
+            {
+                0 => "XPRESS 4K + NTFS",
+                1 => "LZX + NTFS",
+                2 => "XPRESS 8K + NTFS",
+                3 => "XPRESS 16K + NTFS",
+                _ => $"WOF algorithm {state.Algorithm} + NTFS"
+            },
+            NativeCompressionPlatform.WofProviderWim => "WIM + NTFS",
+            _ => $"WOF provider {state.Provider} + NTFS"
+        };
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly struct TopCompressedEntry
+    {
+        public readonly long BytesSaved;
+        public readonly long Size;
+        public readonly int TableIndex;
+        public readonly uint Provider;
+        public readonly uint Algorithm;
+        public readonly byte Flags;
+
+        public TopCompressedEntry(int tableIndex, long size, long bytesSaved, CompressionFileState state)
+        {
+            BytesSaved = bytesSaved;
+            Size = size;
+            TableIndex = tableIndex;
+            Provider = state.Provider;
+            Algorithm = state.Algorithm;
+            Flags = (byte)((state.IsExternal ? 1 : 0) | (state.IsNtfsCompressed ? 2 : 0));
+        }
+
+        public CompressionFileState State => new((Flags & 1) != 0, Provider, Algorithm, (Flags & 2) != 0);
+    }
+
+    private ref struct UnresolvedDirCache
+    {
+        private readonly PathTree _tree;
+        private byte[] _states; // 0 = unknown, 1 = clean, 2 = unresolved
+
+        public UnresolvedDirCache(PathTree tree)
+        {
+            _tree = tree;
+            int dirCount = tree.DirectoryCount;
+            _states = ArrayPool<byte>.Shared.Rent(dirCount);
+            _states.AsSpan(0, dirCount).Clear();
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool IsUnresolved(PathHandle path)
+        {
+            if (path.ParentDir >= 0 && IsDirUnresolved(path.ParentDir))
+                return true;
+            ReadOnlySpan<byte> leaf = _tree.GetLeafNameUtf8(path);
+            return leaf.Length >= 12 && leaf.IndexOf("<unresolved>"u8) >= 0;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool IsDirUnresolved(int dirIndex)
+        {
+            byte state = _states[dirIndex];
+            if (state != 0) return state == 2;
+            return ResolveDirState(dirIndex);
+        }
+
+        private bool ResolveDirState(int dirIndex)
+        {
+            ref readonly DirNode node = ref _tree.GetDirectory(dirIndex);
+            ReadOnlySpan<byte> name = _tree.Slab.GetUtf8Span(node.Name);
+            bool unresolved = (name.Length >= 12 && name.IndexOf("<unresolved>"u8) >= 0)
+                || (node.ParentDir >= 0 && IsDirUnresolved(node.ParentDir));
+            _states[dirIndex] = unresolved ? (byte)2 : (byte)1;
+            return unresolved;
+        }
+
+        public void Dispose()
+        {
+            if (_states != null)
+            {
+                ArrayPool<byte>.Shared.Return(_states);
+                _states = null!;
+            }
+        }
+    }
+
+    private struct PooledUlongSet
+    {
+        private ulong[] _slots;
+        private int _mask;
+        private int _count;
+        private int _growAt;
+        private bool _hasZero;
+
+        public PooledUlongSet(int initialCapacity)
+        {
+            int size = 1;
+            while (size < initialCapacity) size <<= 1;
+            _slots = ArrayPool<ulong>.Shared.Rent(size);
+            _slots.AsSpan(0, size).Clear();
+            _mask = size - 1;
+            _count = 0;
+            _growAt = (size * 3) >> 2;
+            _hasZero = false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Add(ulong key)
+        {
+            if (key == 0)
+            {
+                if (_hasZero) return false;
+                _hasZero = true;
+                return true;
+            }
+            if (_count >= _growAt) Grow();
+            int idx = (int)((key * 11400714819323198485UL) >> 32) & _mask;
+            ulong[] slots = _slots;
+            while (true)
+            {
+                ulong cur = slots[idx];
+                if (cur == 0)
+                {
+                    slots[idx] = key;
+                    _count++;
+                    return true;
+                }
+                if (cur == key) return false;
+                idx = (idx + 1) & _mask;
+            }
+        }
+
+        private void Grow()
+        {
+            int oldSize = _mask + 1;
+            int newSize = oldSize << 1;
+            ulong[] newSlots = ArrayPool<ulong>.Shared.Rent(newSize);
+            newSlots.AsSpan(0, newSize).Clear();
+            int newMask = newSize - 1;
+            ulong[] oldSlots = _slots;
+            for (int i = 0; i < oldSize; i++)
+            {
+                ulong key = oldSlots[i];
+                if (key == 0) continue;
+                int idx = (int)((key * 11400714819323198485UL) >> 32) & newMask;
+                while (newSlots[idx] != 0) idx = (idx + 1) & newMask;
+                newSlots[idx] = key;
+            }
+            ArrayPool<ulong>.Shared.Return(oldSlots);
+            _slots = newSlots;
+            _mask = newMask;
+            _growAt = (newSize * 3) >> 2;
+        }
+
+        public void Dispose()
+        {
+            if (_slots != null)
+            {
+                ArrayPool<ulong>.Shared.Return(_slots);
+                _slots = null!;
+            }
+        }
+    }
+
+    private struct TopCompressedHeap
+    {
+        private TopCompressedEntry[] _items;
+        private readonly int _capacity;
+        private int _count;
+
+        public TopCompressedHeap(int capacity)
+        {
+            _capacity = capacity;
+            _items = ArrayPool<TopCompressedEntry>.Shared.Rent(capacity);
+            _count = 0;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void TryAdd(FileTable table, in TopCompressedEntry entry)
+        {
+            if (_count < _capacity)
+            {
+                int i = _count++;
+                _items[i] = entry;
+                SiftUp(table, i);
+                return;
+            }
+
+            ref readonly TopCompressedEntry root = ref _items[0];
+            if (entry.BytesSaved < root.BytesSaved) return;
+            if (entry.BytesSaved == root.BytesSaved && ComparePathOrdinalIgnoreCase(table, entry.TableIndex, root.TableIndex) >= 0) return;
+
+            _items[0] = entry;
+            SiftDown(table, 0);
+        }
+
+        public void MergeFrom(FileTable table, ref TopCompressedHeap other)
+        {
+            for (int i = 0; i < other._count; i++)
+                TryAdd(table, in other._items[i]);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool IsWorse(FileTable table, in TopCompressedEntry a, in TopCompressedEntry b)
+        {
+            if (a.BytesSaved != b.BytesSaved) return a.BytesSaved < b.BytesSaved;
+            return ComparePathOrdinalIgnoreCase(table, a.TableIndex, b.TableIndex) > 0;
+        }
+
+        private void SiftUp(FileTable table, int i)
+        {
+            TopCompressedEntry item = _items[i];
+            while (i > 0)
+            {
+                int parent = (i - 1) >> 1;
+                if (!IsWorse(table, item, _items[parent])) break;
+                _items[i] = _items[parent];
+                i = parent;
+            }
+            _items[i] = item;
+        }
+
+        private void SiftDown(FileTable table, int i)
+        {
+            TopCompressedEntry item = _items[i];
+            int half = _count >> 1;
+            while (i < half)
+            {
+                int child = (i << 1) + 1;
+                int right = child + 1;
+                if (right < _count && IsWorse(table, _items[right], _items[child]))
+                    child = right;
+                if (!IsWorse(table, _items[child], item)) break;
+                _items[i] = _items[child];
+                i = child;
+            }
+            _items[i] = item;
+        }
+
+        public CompressedFileSummary[] Materialize(FileTable table)
+        {
+            if (_count == 0) return [];
+            var result = new CompressedFileSummary[_count];
+            for (int i = 0; i < _count; i++)
+            {
+                ref readonly TopCompressedEntry e = ref _items[i];
+                result[i] = new CompressedFileSummary(table.FormatPath(e.TableIndex), TypeName(e.State), e.Size, e.BytesSaved);
+            }
+            Array.Sort(result, static (a, b) =>
+            {
+                int cmp = b.BytesSaved.CompareTo(a.BytesSaved);
+                return cmp != 0 ? cmp : StringComparer.OrdinalIgnoreCase.Compare(a.Path, b.Path);
+            });
+            return result;
+        }
+
+        public void Dispose()
+        {
+            if (_items != null)
+            {
+                ArrayPool<TopCompressedEntry>.Shared.Return(_items);
+                _items = null!;
+            }
+        }
+
+        private static int ComparePathOrdinalIgnoreCase(FileTable table, int indexA, int indexB)
+        {
+            if (indexA == indexB) return 0;
+            char[]? rentedA = null, rentedB = null;
+            Span<char> bufA = stackalloc char[512];
+            Span<char> bufB = stackalloc char[512];
+            try
+            {
+                ReadOnlySpan<char> spanA = table.TryFormatPath(indexA, bufA, out int lenA)
+                    ? bufA.Slice(0, lenA)
+                    : FormatRented(table, indexA, out rentedA);
+                ReadOnlySpan<char> spanB = table.TryFormatPath(indexB, bufB, out int lenB)
+                    ? bufB.Slice(0, lenB)
+                    : FormatRented(table, indexB, out rentedB);
+                return spanA.CompareTo(spanB, StringComparison.OrdinalIgnoreCase);
+            }
+            finally
+            {
+                if (rentedA != null) ArrayPool<char>.Shared.Return(rentedA);
+                if (rentedB != null) ArrayPool<char>.Shared.Return(rentedB);
+            }
+        }
+
+        private static ReadOnlySpan<char> FormatRented(FileTable table, int index, out char[] rented)
+        {
+            int needed = table.Paths.GetPathCharCount(table[index].Path);
+            rented = ArrayPool<char>.Shared.Rent(needed);
+            table.TryFormatPath(index, rented, out int len);
+            return rented.AsSpan(0, len);
+        }
     }
 }
 
@@ -515,6 +1133,102 @@ internal sealed unsafe class NativeCompressionPlatform : ICompressionPlatform
 
     internal CompressionFileState InspectState(string path) => QueryState(path).State;
 
+    /// <summary>
+    /// Zero-string-allocation inspection for fallback candidates using stack/pooled UTF-16 buffers and direct PCWSTR P/Invoke.
+    /// Skips WofIsExternalFile when the file does not have <see cref="StreamFlags.ReparsePoint"/>.
+    /// </summary>
+    internal bool TryInspectCompressed(FileTable table, int index, out CompressionFileState state, out long allocatedBytes)
+    {
+        StreamFlags flags = table[index].Flags;
+        char[]? rented = null;
+        Span<char> stackBuf = stackalloc char[512];
+        try
+        {
+            Span<char> buf = stackBuf;
+            if (!table.TryFormatPath(index, buf.Slice(0, buf.Length - 1), out int written))
+            {
+                int needed = table.Paths.GetPathCharCount(table[index].Path) + 1;
+                rented = ArrayPool<char>.Shared.Rent(needed);
+                buf = rented;
+                table.TryFormatPath(index, buf.Slice(0, buf.Length - 1), out written);
+            }
+            buf[written] = '\0';
+
+            fixed (char* ptr = buf)
+            {
+                var pcwstr = new PCWSTR(ptr);
+                uint rawAttrs = PInvoke.GetFileAttributes(pcwstr);
+                if (rawAttrs == uint.MaxValue)
+                    throw new Win32Exception(Marshal.GetLastPInvokeError(), "Cannot query file attributes.");
+                bool isNtfs = (rawAttrs & (uint)FileAttributes.Compressed) != 0;
+
+                bool isExternal = false;
+                uint provider = 0;
+                uint algorithm = 0;
+                if ((flags & StreamFlags.ReparsePoint) != 0 || (rawAttrs & (uint)FileAttributes.ReparsePoint) != 0)
+                {
+                    WofCompressionInfo info = default;
+                    uint length = (uint)sizeof(WofCompressionInfo);
+                    BOOL externalBool = default;
+                    var result = PInvoke.WofIsExternalFile(pcwstr, &externalBool, &provider, &info, &length);
+                    if (result.Failed && TryShortPath(pcwstr, out string? shortPath) && shortPath != null)
+                    {
+                        length = (uint)sizeof(WofCompressionInfo);
+                        result = PInvoke.WofIsExternalFile(shortPath, out externalBool, out provider, &info, ref length);
+                    }
+                    result.ThrowOnFailure();
+                    isExternal = externalBool;
+                    algorithm = info.Algorithm;
+                }
+
+                state = new CompressionFileState(isExternal, provider, algorithm, isNtfs);
+                if (!state.IsCompressed)
+                {
+                    allocatedBytes = 0;
+                    return false;
+                }
+
+                Marshal.SetLastPInvokeError(0);
+                uint high = 0;
+                uint low = PInvoke.GetCompressedFileSize(pcwstr, &high);
+                int error = Marshal.GetLastPInvokeError();
+                if (low == uint.MaxValue && error != 0 && TryShortPath(pcwstr, out string? shortPath2) && shortPath2 != null)
+                {
+                    Marshal.SetLastPInvokeError(0);
+                    low = PInvoke.GetCompressedFileSize(shortPath2, out high);
+                    error = Marshal.GetLastPInvokeError();
+                }
+                if (low == uint.MaxValue && error != 0)
+                    throw new Win32Exception(error, "Cannot query allocated size.");
+                long bytes = checked((long)(((ulong)high << 32) | low));
+                allocatedBytes = bytes == 0 ? 0 : checked((bytes + _clusterSize - 1) / _clusterSize * _clusterSize);
+                return true;
+            }
+        }
+        finally
+        {
+            if (rented != null) ArrayPool<char>.Shared.Return(rented);
+        }
+    }
+
+    private static bool TryShortPath(PCWSTR path, out string? shortPath)
+    {
+        char[] buffer = ArrayPool<char>.Shared.Rent(32768);
+        try
+        {
+            fixed (char* dst = buffer)
+            {
+                uint length = PInvoke.GetShortPathName(path, new PWSTR(dst), 32768);
+                shortPath = length is > 0 and < 32768 ? new string(buffer, 0, (int)length) : null;
+                return shortPath != null;
+            }
+        }
+        finally
+        {
+            ArrayPool<char>.Shared.Return(buffer);
+        }
+    }
+
     private static (CompressionFileState State, FileAttributes Attributes) QueryState(string path)
     {
         FileAttributes attributes = File.GetAttributes(path);
@@ -586,9 +1300,16 @@ internal sealed unsafe class NativeCompressionPlatform : ICompressionPlatform
 
     private static string? TryShortPath(string path)
     {
-        char[] buffer = new char[32768];
-        uint length = PInvoke.GetShortPathName(path, buffer);
-        return length is > 0 and < 32768 ? new string(buffer, 0, (int)length) : null;
+        char[] buffer = ArrayPool<char>.Shared.Rent(32768);
+        try
+        {
+            uint length = PInvoke.GetShortPathName(path, buffer.AsSpan(0, 32768));
+            return length is > 0 and < 32768 ? new string(buffer, 0, (int)length) : null;
+        }
+        finally
+        {
+            ArrayPool<char>.Shared.Return(buffer);
+        }
     }
 
     private static SafeFileHandle OpenCompressionHandle(string path, bool write)

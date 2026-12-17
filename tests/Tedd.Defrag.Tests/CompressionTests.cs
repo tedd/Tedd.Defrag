@@ -1,5 +1,8 @@
+using System.Buffers.Binary;
+using System.Text;
 using System.Text.Json;
 using Tedd.Defrag.Core;
+using Tedd.Defrag.Ntfs;
 using Tedd.Defrag.Persistence;
 using Tedd.Defrag.Windows;
 using Xunit;
@@ -79,6 +82,171 @@ public sealed class CompressionTests
         Assert.Equal("XPRESS 8K", result.Files[0].CompressionType);
         Assert.Equal("NTFS", result.Files[1].CompressionType);
         Assert.Equal(600, result.Files[0].BytesSaved);
+    }
+
+    [Fact]
+    public void CompressionInventoryReadsMftMetadataWithoutTouchingFilesystem()
+    {
+        var info = new VolumeInfo("test", "V:\\", "fixture", "NTFS", 4096, 0, 4096, true, false, [], "fixture");
+        var table = new FileTable(info.Root, initialFileCapacity: 16);
+        int dir = table.Paths.AddDirectory(table.Paths.RootDir, "System");
+        int unresolvedDir = table.Paths.AddDirectory(table.Paths.RootDir, "<unresolved>");
+
+        int i0 = table.Add(10, table.Paths.AddFile(dir, "xpress4k.dll"), StringHandle.Empty, StreamFlags.ReparsePoint, 16384, []);
+        table.SetCompressionMetadata(i0, FileCompressionKind.WofXpress4K, 4096);
+
+        int i1 = table.Add(11, table.Paths.AddFile(dir, "lzx.exe"), StringHandle.Empty, StreamFlags.ReparsePoint, 32768, []);
+        table.SetCompressionMetadata(i1, FileCompressionKind.WofLzx, 8192);
+
+        int i2 = table.Add(12, table.Paths.AddFile(dir, "classic.dat"), StringHandle.Empty, StreamFlags.Compressed, 12288, []);
+        table.SetCompressionMetadata(i2, FileCompressionKind.Ntfs, 8192);
+
+        // Non-WOF reparse point (e.g. symlink) marked NotCompressed by MFT parser -> skipped with zero syscalls
+        int i3 = table.Add(13, table.Paths.AddFile(dir, "symlink.lnk"), StringHandle.Empty, StreamFlags.ReparsePoint, 4096, []);
+        table.SetCompressionMetadata(i3, FileCompressionKind.NotCompressed);
+
+        // Unresolved path -> skipped
+        int i4 = table.Add(14, table.Paths.AddFile(unresolvedDir, "orphan.dll"), StringHandle.Empty, StreamFlags.ReparsePoint, 65536, []);
+        table.SetCompressionMetadata(i4, FileCompressionKind.WofLzx, 4096);
+
+        // Duplicate FileId -> skipped
+        int i5 = table.Add(11, table.Paths.AddFile(dir, "lzx_dup.exe"), StringHandle.Empty, StreamFlags.ReparsePoint, 32768, []);
+        table.SetCompressionMetadata(i5, FileCompressionKind.WofLzx, 8192);
+
+        var layout = new VolumeLayout(info, 100, new byte[16], table, DateTimeOffset.UtcNow, 6, 0, true, []);
+        var reports = new List<WorkProgress>();
+
+        // Uses public Read() against non-existent V:\ paths — succeeds only because MFT metadata avoids Win32 syscalls!
+        var result = CompressionInventory.Read(layout, () => { }, default, reports.Add);
+
+        Assert.Equal(3, result.TotalFiles);
+        Assert.Equal(16384 + 32768 + 12288, result.TotalSize);
+        Assert.Equal((16384 - 4096) + (32768 - 8192) + (12288 - 8192), result.BytesSaved);
+        Assert.Empty(result.Warnings);
+        Assert.Equal(3, result.Files.Length);
+        Assert.Equal("LZX", result.Files[0].CompressionType);
+        Assert.Equal("XPRESS 4K", result.Files[1].CompressionType);
+        Assert.Equal("NTFS", result.Files[2].CompressionType);
+        Assert.Equal("Compression inventory complete", reports[^1].Phase);
+    }
+
+    [Fact]
+    public void CompressionInventoryTop500HeapMatchesExactOrderingAndTieBreaking()
+    {
+        var info = new VolumeInfo("test", "V:\\", "fixture", "NTFS", 4096, 0, 4096, true, false, [], "fixture");
+        const int count = 1200;
+        var table = new FileTable(info.Root, initialFileCapacity: count);
+        int dir = table.Paths.AddDirectory(table.Paths.RootDir, "Bulk");
+        var expected = new List<CompressedFileSummary>(count);
+
+        for (int i = 0; i < count; i++)
+        {
+            // Deliberately create many ties on BytesSaved to exercise path tie-breaking in TopCompressedHeap
+            long size = 4096L * (10 + (i % 50));
+            long allocated = 4096L * 5;
+            long saved = size - allocated;
+            string name = $"file_{count - i:D4}.bin";
+            int idx = table.Add((ulong)(i + 1), table.Paths.AddFile(dir, name), StringHandle.Empty, StreamFlags.ReparsePoint, size, []);
+            table.SetCompressionMetadata(idx, FileCompressionKind.WofXpress8K, allocated);
+            expected.Add(new CompressedFileSummary($@"V:\Bulk\{name}", "XPRESS 8K", size, saved));
+        }
+
+        var layout = new VolumeLayout(info, 100, new byte[16], table, DateTimeOffset.UtcNow, count, 0, true, []);
+        var result = CompressionInventory.Read(layout, () => { }, default);
+
+        var expectedTop = expected
+            .OrderByDescending(f => f.BytesSaved)
+            .ThenBy(f => f.Path, StringComparer.OrdinalIgnoreCase)
+            .Take(CompressionInventory.MaximumFiles)
+            .ToArray();
+
+        Assert.Equal(count, result.TotalFiles);
+        Assert.Equal(expectedTop, result.Files);
+    }
+
+    [Theory]
+    [InlineData(0u, FileCompressionKind.WofXpress4K)]
+    [InlineData(1u, FileCompressionKind.WofLzx)]
+    [InlineData(2u, FileCompressionKind.WofXpress8K)]
+    [InlineData(3u, FileCompressionKind.WofXpress16K)]
+    public void NtfsRecordParserExtractsWofReparsePointAndCompressedSize(uint algorithm, FileCompressionKind expectedKind)
+    {
+        byte[] record = BuildMftRecordWithReparse(0x80000017u, wofProvider: 2, wofAlgorithm: algorithm, wofCompressedSize: 12345);
+        Assert.True(NtfsRecordParser.TryParseFileSystemRecord(record, 42, 1000, out var parsed));
+        Assert.NotNull(parsed);
+        Assert.Equal(expectedKind, parsed!.CompressionKind);
+        Assert.Equal(12345L, parsed.WofCompressedBytes);
+    }
+
+    [Fact]
+    public void NtfsRecordParserMarksNonWofReparsePointAsNotCompressed()
+    {
+        byte[] record = BuildMftRecordWithReparse(0xA000000Cu, wofProvider: 0, wofAlgorithm: 0, wofCompressedSize: -1);
+        Assert.True(NtfsRecordParser.TryParseFileSystemRecord(record, 43, 1000, out var parsed));
+        Assert.NotNull(parsed);
+        Assert.Equal(FileCompressionKind.NotCompressed, parsed!.CompressionKind);
+    }
+
+    private static byte[] BuildMftRecordWithReparse(uint reparseTag, uint wofProvider, uint wofAlgorithm, int wofCompressedSize)
+    {
+        byte[] record = new byte[1024];
+        Encoding.ASCII.GetBytes("FILE").CopyTo(record, 0);
+        BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(4), 48); // USA offset
+        BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(6), 3);  // USA count (1024/512 + 1)
+        BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(16), 1); // Sequence
+        BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(18), 1); // Links
+        BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(20), 56); // First attr offset
+        BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(22), 1); // InUse
+
+        int pos = 56;
+        // $STANDARD_INFORMATION (0x10) with FILE_ATTRIBUTE_REPARSE_POINT (0x400)
+        BinaryPrimitives.WriteUInt32LittleEndian(record.AsSpan(pos), 0x10);
+        BinaryPrimitives.WriteUInt32LittleEndian(record.AsSpan(pos + 4), 72);
+        BinaryPrimitives.WriteUInt32LittleEndian(record.AsSpan(pos + 16), 48); // value len
+        BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(pos + 20), 24); // value offset
+        BinaryPrimitives.WriteUInt32LittleEndian(record.AsSpan(pos + 24 + 32), 0x400); // ReparsePoint
+        pos += 72;
+
+        // $REPARSE_POINT (0xC0) resident
+        BinaryPrimitives.WriteUInt32LittleEndian(record.AsSpan(pos), 0xC0);
+        BinaryPrimitives.WriteUInt32LittleEndian(record.AsSpan(pos + 4), 56);
+        BinaryPrimitives.WriteUInt32LittleEndian(record.AsSpan(pos + 16), 28); // value len
+        BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(pos + 20), 24); // value offset
+        int rv = pos + 24;
+        BinaryPrimitives.WriteUInt32LittleEndian(record.AsSpan(rv), reparseTag);
+        BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(rv + 4), 20);
+        BinaryPrimitives.WriteUInt32LittleEndian(record.AsSpan(rv + 8), 1); // WOF version
+        BinaryPrimitives.WriteUInt32LittleEndian(record.AsSpan(rv + 12), wofProvider);
+        BinaryPrimitives.WriteUInt32LittleEndian(record.AsSpan(rv + 16), 1); // FILE provider version
+        BinaryPrimitives.WriteUInt32LittleEndian(record.AsSpan(rv + 20), wofAlgorithm);
+        pos += 56;
+
+        // Optional non-resident $DATA named "WofCompressedData"
+        if (wofCompressedSize >= 0)
+        {
+            byte[] nameBytes = Encoding.Unicode.GetBytes("WofCompressedData");
+            int attrLen = 112;
+            BinaryPrimitives.WriteUInt32LittleEndian(record.AsSpan(pos), 0x80);
+            BinaryPrimitives.WriteUInt32LittleEndian(record.AsSpan(pos + 4), (uint)attrLen);
+            record[pos + 8] = 1; // non-resident
+            record[pos + 9] = (byte)(nameBytes.Length / 2);
+            BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(pos + 10), 64); // name offset
+            BinaryPrimitives.WriteInt64LittleEndian(record.AsSpan(pos + 16), 0); // first VCN
+            BinaryPrimitives.WriteInt64LittleEndian(record.AsSpan(pos + 24), 3); // last VCN (4 clusters)
+            BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(pos + 32), (ushort)(64 + nameBytes.Length)); // run offset = 98
+            BinaryPrimitives.WriteInt64LittleEndian(record.AsSpan(pos + 48), wofCompressedSize); // data size
+            nameBytes.CopyTo(record, pos + 64);
+            // Runlist: 4 clusters at LCN 100
+            record[pos + 98] = 0x11;
+            record[pos + 99] = 4;
+            record[pos + 100] = 100;
+            record[pos + 101] = 0;
+            pos += attrLen;
+        }
+
+        BinaryPrimitives.WriteUInt32LittleEndian(record.AsSpan(pos), uint.MaxValue);
+        BinaryPrimitives.WriteUInt32LittleEndian(record.AsSpan(24), (uint)(pos + 4)); // used size
+        return record;
     }
 
     [Fact]

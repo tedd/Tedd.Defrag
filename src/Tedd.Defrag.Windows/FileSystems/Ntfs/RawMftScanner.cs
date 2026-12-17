@@ -247,8 +247,28 @@ public sealed class RawMftScanner
                 bool mftData = (id & 0xFFFFFFFFFFFF) == 0 && stream.Type == 0x80 && stream.Name == "";
                 var streamFlags = mftData ? flags & ~StreamFlags.Incomplete : flags | (stream.Incomplete ? StreamFlags.Incomplete : 0);
                 if ((streamFlags & StreamFlags.Incomplete) != 0) incomplete++;
-                table.Add(id, pathHandle, streamHandle, streamFlags, stream.Size,
+                int entryIndex = table.Add(id, pathHandle, streamHandle, streamFlags, stream.Size,
                     MergeAdjacent(mftData ? runs : stream.Extents), record.Created, record.Modified);
+                if (stream.Type == 0x80 && stream.Name.Length == 0 &&
+                    (streamFlags & (StreamFlags.Directory | StreamFlags.Incomplete)) == 0 &&
+                    record.CompressionKind != FileCompressionKind.Unknown)
+                {
+                    long allocatedBytes = -1;
+                    FileCompressionKind baseKind = record.CompressionKind & FileCompressionKind.BaseMask;
+                    if (baseKind == FileCompressionKind.Ntfs)
+                    {
+                        long nonSparseClusters = 0;
+                        foreach (var e in stream.Extents)
+                            if (!e.IsSparse) nonSparseClusters += e.Length;
+                        allocatedBytes = checked(nonSparseClusters * volume.Info.BytesPerCluster);
+                    }
+                    else if (baseKind != FileCompressionKind.NotCompressed && record.WofCompressedBytes >= 0)
+                    {
+                        long cs = volume.Info.BytesPerCluster;
+                        allocatedBytes = record.WofCompressedBytes == 0 ? 0 : checked((record.WofCompressedBytes + cs - 1) / cs * cs);
+                    }
+                    table.SetCompressionMetadata(entryIndex, record.CompressionKind, allocatedBytes);
+                }
             }
         }
         if (skipped > 0) warnings.Add($"{skipped:N0} records could not be validated; their allocation remains unknown.");

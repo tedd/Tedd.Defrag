@@ -10,7 +10,8 @@ public sealed record NtfsName(ulong ParentId, string Name, byte Namespace);
 public sealed record NtfsStream(uint Type, string Name, long Size, Extent[] Extents, bool Incomplete);
 public sealed record AttributeReference(uint Type, ulong FileId, long FirstVcn, string Name);
 public sealed record NtfsRecord(ulong FileId, ulong BaseFileId, ushort LinkCount, StreamFlags Flags,
-    NtfsName[] Names, NtfsStream[] Streams, long Created, long Modified, bool AttributeList, AttributeReference[] References);
+    NtfsName[] Names, NtfsStream[] Streams, long Created, long Modified, bool AttributeList, AttributeReference[] References,
+    FileCompressionKind CompressionKind = FileCompressionKind.Unknown, long WofCompressedBytes = -1);
 
 /// <summary>Read-only FILE record parser. Bounds, USA fixups, signed run deltas and extension records are validated.
 /// Raw metadata is an observation only; execution must obtain fresh retrieval pointers from NTFS.</summary>
@@ -76,6 +77,9 @@ public static class NtfsRecordParser
         List<NtfsStream>? extraStreams = null;
         List<AttributeReference>? references = null;
         long created = 0, modified = 0; bool attrList = false, terminated = false;
+        bool sawReparsePoint = false, defaultDataNtfsCompressed = false;
+        FileCompressionKind reparseCompression = FileCompressionKind.Unknown;
+        long wofCompressedBytes = -1;
         try
         {
             while (offset <= used - 4)
@@ -118,6 +122,15 @@ public static class NtfsRecordParser
                         if ((fa & 0x400) != 0) flags |= StreamFlags.ReparsePoint;
                         if ((fa & 0x4000) != 0) flags |= StreamFlags.Encrypted;
                     }
+                    else if (type == 0xC0 && value.Length >= 8)
+                    {
+                        sawReparsePoint = true;
+                        reparseCompression = ParseWofReparsePoint(value);
+                    }
+                    else if (type == 0x80 && nameLength == 34 && IsWofCompressedDataName(attr.Slice(nameOffset, nameLength)))
+                    {
+                        wofCompressedBytes = valueLen;
+                    }
                 }
                 else
                 {
@@ -132,6 +145,13 @@ public static class NtfsRecordParser
                     if ((attrFlags & 0x4000) != 0) flags |= StreamFlags.Encrypted;
                     if (type is 0x80 or 0xA0 or 0xB0 or 0x20)
                     {
+                        if (type == 0x80 && first == 0)
+                        {
+                            if (nameLength == 0 && (attrFlags & 1) != 0)
+                                defaultDataNtfsCompressed = true;
+                            else if (nameLength == 34 && IsWofCompressedDataName(attr.Slice(nameOffset, nameLength)))
+                                wofCompressedBytes = size;
+                        }
                         string name = nameLength == 0 ? "" : Encoding.Unicode.GetString(attr.Slice(nameOffset, nameLength));
                         var st = new NtfsStream(type, name, size, extents, first != 0);
                         if (extraStreams != null) extraStreams.Add(st);
@@ -151,9 +171,58 @@ public static class NtfsRecordParser
             : name0 != null ? [name0] : [];
         NtfsStream[] streamsArray = extraStreams != null ? extraStreams.ToArray()
             : stream0 != null ? [stream0] : [];
+        FileCompressionKind compressionKind = ResolveCompressionKind(
+            flags, attrList, sawReparsePoint, reparseCompression, defaultDataNtfsCompressed, wofCompressedBytes);
         result = new(id, U64(record, 32), links, flags, namesArray, streamsArray, created, modified, attrList,
-            references == null ? [] : references.ToArray());
+            references == null ? [] : references.ToArray(), compressionKind, wofCompressedBytes);
         return true;
+    }
+
+    private static FileCompressionKind ParseWofReparsePoint(ReadOnlySpan<byte> value)
+    {
+        uint reparseTag = U32(value, 0);
+        if (reparseTag != 0x80000017u) // IO_REPARSE_TAG_WOF
+            return FileCompressionKind.NotCompressed;
+        if (value.Length < 16 || U32(value, 8) != 1)
+            return FileCompressionKind.Unknown;
+        uint provider = U32(value, 12);
+        if (provider == 2) // WOF_PROVIDER_FILE
+        {
+            if (value.Length < 24 || U32(value, 16) != 1)
+                return FileCompressionKind.Unknown;
+            return U32(value, 20) switch
+            {
+                0 => FileCompressionKind.WofXpress4K,
+                1 => FileCompressionKind.WofLzx,
+                2 => FileCompressionKind.WofXpress8K,
+                3 => FileCompressionKind.WofXpress16K,
+                _ => FileCompressionKind.Unknown
+            };
+        }
+        return provider == 1 ? FileCompressionKind.WofWim : FileCompressionKind.Unknown;
+    }
+
+    private static bool IsWofCompressedDataName(ReadOnlySpan<byte> utf16Name) =>
+        MemoryMarshal.Cast<byte, char>(utf16Name).SequenceEqual("WofCompressedData");
+
+    private static FileCompressionKind ResolveCompressionKind(
+        StreamFlags flags, bool attrList, bool sawReparsePoint, FileCompressionKind reparseCompression,
+        bool defaultDataNtfsCompressed, long wofCompressedBytes)
+    {
+        if (attrList || (flags & StreamFlags.Directory) != 0)
+            return FileCompressionKind.Unknown;
+
+        bool ntfs = defaultDataNtfsCompressed || (flags & StreamFlags.Compressed) != 0;
+        if (reparseCompression is >= FileCompressionKind.WofXpress4K and <= FileCompressionKind.WofXpress16K)
+        {
+            if (wofCompressedBytes < 0) return FileCompressionKind.Unknown;
+            return ntfs ? reparseCompression | FileCompressionKind.NtfsFlag : reparseCompression;
+        }
+        if (reparseCompression == FileCompressionKind.NotCompressed)
+            return ntfs ? FileCompressionKind.Ntfs : FileCompressionKind.NotCompressed;
+        if (!sawReparsePoint && (flags & StreamFlags.ReparsePoint) == 0 && ntfs)
+            return FileCompressionKind.Ntfs;
+        return FileCompressionKind.Unknown;
     }
     /// <summary>The header link count includes a separate 8.3 DOS name (namespace 2), which is
     /// not a hard link. Count names other than DOS-only ones when this record holds all of them.
