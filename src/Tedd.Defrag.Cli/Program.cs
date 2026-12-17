@@ -169,6 +169,9 @@ internal static class Program
                 .. ParseCompression(args.All("compress-regex"), PathRuleKind.Regex)],
             CompressionExcludedExtensions = extensionArguments.Length == 0 ? [.. CompressionFileTypes.DefaultExcludedExtensions]
                 : extensionArguments.Select(CompressionFileTypes.Normalize).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+            DeduplicateBeforeDefrag = args.Has("dedupe"),
+            VerifyDeduplicationMatches = !args.Has("no-dedupe-verify"),
+            DeduplicationChunkClusters = args.Int("dedupe-chunk-clusters", 1),
             MaxMoveBytes = checked(args.Long("budget-mib", 0) * 1024 * 1024), MaxMinutes = args.Int("minutes", 0),
             MinimumFragments = args.Int("min-fragments", 20),
             MinimumFileBytes = checked(args.Long("min-file-mib", 0) * 1024 * 1024), MaximumFileBytes = checked(args.Long("max-file-mib", 0) * 1024 * 1024),
@@ -217,6 +220,10 @@ internal static class Program
                 if (snapshot.IsTerminal)
                 {
                     if (json && !events) PrintJson(snapshot);
+                    else if (!events && snapshot.Deduplication is { } d && d.Status != "Not configured")
+                    {
+                        Console.WriteLine($"Deduplication    {d.Progress,6:P0}  {d.ClustersDeduplicated:N0} clusters deduped ({Format.Bytes(d.BytesSaved)} saved) · {Format.Bytes((long)d.BytesPerSecond)}/s · {d.ClustersPerSecond:N0} clusters/s · {d.FilesPerSecond:N1} files/s · {d.FilesProcessed:N0}/{d.FilesTotal:N0} files · verify={(d.VerifiedByteByByte ? "on" : "off")} (mismatches: {d.HashCollisions:N0})");
+                    }
                     return snapshot.State switch { JobState.Failed or JobState.Interrupted => 1, JobState.Cancelled => 130, JobState.Partial => 3, _ => 0 };
                 }
                 await Task.Delay(300, cts.Token);
@@ -258,6 +265,9 @@ internal static class Program
         --compress-exclude-ext <list>         Replace default skipped extensions; comma or space separated
         Compression types: none, xpress4k, xpress8k, xpress16k, lzx, smallest.
         Compression runs before the MFT scan. Smallest tests only uncompressed files. Common compressed formats are excluded by default.
+        --dedupe               Run optional ReFS block-cloning deduplication pre-step before analysis/defrag
+        --no-dedupe-verify     Skip byte-for-byte cluster verification on SHA-256 hash hits (default: verify enabled)
+        --dedupe-chunk-clusters 1              Clusters per hashed/deduplicated chunk (1–65536; default: 1)
         --preset quiet|balanced|performance       Default: performance
         --cpu 100 --memory 0 --io 0       CPU %, process commit MiB, relocation MiB/s; 0 means unlimited
         --affinity 0xF0        Advanced logical CPU mask (single processor group)

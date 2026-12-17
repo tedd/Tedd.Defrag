@@ -123,6 +123,9 @@ public sealed record JobRequest
     public PathRule[] Exclusions { get; init; } = [];
     public CompressionTarget[] CompressionTargets { get; init; } = [];
     public string[] CompressionExcludedExtensions { get; init; } = [.. CompressionFileTypes.DefaultExcludedExtensions];
+    public bool DeduplicateBeforeDefrag { get; init; }
+    public bool VerifyDeduplicationMatches { get; init; } = true;
+    public int DeduplicationChunkClusters { get; init; } = 1;
     public ResourcePolicy Resources { get; init; } = ResourcePolicy.Performance;
     public long MaxMoveBytes { get; init; }
     public int MaxMinutes { get; init; }
@@ -157,6 +160,7 @@ public sealed record JobRequest
         if (Exclusions.Length > 10000) throw new ArgumentException("Exclusions cannot exceed 10,000 rules.");
         if (CompressionTargets.Length > 10000) throw new ArgumentException("Compression targets cannot exceed 10,000 rules.");
         if (CompressionExcludedExtensions.Length > 1000) throw new ArgumentException("Compression exclusions cannot exceed 1,000 file types.");
+        if (DeduplicationChunkClusters is < 1 or > 65536) throw new ArgumentException("Deduplication chunk size must be between 1 and 65,536 clusters.");
         if (FreeSpaceReserveBytes < 256L * 1024 * 1024) throw new ArgumentException("Free-space reserve must be at least 256 MiB.");
         if (Operation == Operation.PrepareShrink && ShrinkBoundaryBytes <= 0) throw new ArgumentException("Supply a positive shrink boundary.");
         if (Operation == Operation.ZeroFreeSpace && !Preview && !ConfirmVirtualDiskZeroing)
@@ -196,7 +200,8 @@ public sealed record JobSnapshot(Guid Id, string Volume, Operation Operation, Jo
     int CompressionFilesProcessed = 0, int CompressionFilesWaiting = 0,
     long CompressionBytesTotal = 0, long CompressionBytesProcessed = 0, long CompressionBytesWaiting = 0,
     string? CompressionStatus = null, string? CompressionCurrentPath = null,
-    double? TotalProgress = null, DateTimeOffset? CompressionObservedAt = null)
+    double? TotalProgress = null, DateTimeOffset? CompressionObservedAt = null,
+    DeduplicationStatistics? Deduplication = null)
 {
     public bool IsTerminal => State is JobState.Completed or JobState.Partial or JobState.Cancelled or JobState.Failed or JobState.Interrupted;
     public JobSnapshot Transition(JobState state, string message)
@@ -209,6 +214,30 @@ public readonly record struct MapCell(long Clusters, long Allocated, long Fragme
     long Unknown = 0);
 public sealed record FileSummary(string Path, string Stream, int Extents, long Bytes, string Status);
 public sealed record CompressedFileSummary(string Path, string CompressionType, long Size, long BytesSaved);
+public sealed record DeduplicationStatistics(
+    string Status,
+    string? CurrentPath,
+    double Progress,
+    int FilesTotal,
+    int FilesProcessed,
+    int FilesSkipped,
+    int FilesFailed,
+    long BytesTotal,
+    long BytesProcessed,
+    long ClustersScanned,
+    long ClustersDeduplicated,
+    long BytesSaved,
+    long HashMatches,
+    long HashCollisions,
+    double BytesPerSecond,
+    double ClustersPerSecond,
+    double FilesPerSecond,
+    long ElapsedMilliseconds,
+    bool VerifiedByteByByte)
+{
+    public static DeduplicationStatistics NotConfigured { get; } = new(
+        "Not configured", null, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, true);
+}
 public sealed record ClusterFile(ulong FileId, string Path, string Stream, long Bytes, long Clusters,
     long ClustersInRegion, int Extents, string Status);
 public sealed record MapFileSelection(ulong FileId, string Path, string Stream, long Bytes, long Clusters,

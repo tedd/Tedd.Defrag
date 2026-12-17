@@ -23,6 +23,7 @@ public sealed class RefsFileSystem : FileSystemSupport
         Operation.Automatic;
     public override bool UsesDirectoryScan => true;
     public override bool SupportsCustomRelocation => true;
+    public override bool SupportsDeduplication => true;
     public override bool RequiresMoveVerification => true;
     public override string CoverageDescription => "ReFS file coverage includes accessible unnamed data streams. Filesystem metadata, named streams, reparse targets and block-cloned/shared extents are not relocated; fragmentation totals describe observed streams only.";
 }

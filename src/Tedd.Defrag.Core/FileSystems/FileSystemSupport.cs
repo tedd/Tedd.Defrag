@@ -8,6 +8,7 @@ public abstract class FileSystemSupport
     public abstract bool UsesDirectoryScan { get; }
     public virtual bool SupportsCustomRelocation => !UsesDirectoryScan;
     public virtual bool SupportsCompression => false;
+    public virtual bool SupportsDeduplication => false;
     public virtual bool SupportsDirtyCheck => SupportsCustomRelocation;
     public virtual bool RequiresMoveVerification => false;
     public abstract string CoverageDescription { get; }

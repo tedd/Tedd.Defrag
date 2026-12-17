@@ -198,6 +198,115 @@ public sealed class RefsTests
         Assert.Throws<NotSupportedException>(() => WindowsMaintenance.Validate(Request(Operation.ReTrim, true), Info with { TrimEnabled = false }));
     }
 
+    [Fact]
+    public void DeduplicationPreStepRunsBeforeScanAndReportsDetailedStatistics()
+    {
+        var volume = new StubRefsVolume();
+        var request = Request(Operation.MinimumWrite) with
+        {
+            DeduplicateBeforeDefrag = true,
+            VerifyDeduplicationMatches = true,
+            DeduplicationChunkClusters = 1
+        };
+        int dedupeCalledWhenScansWas = -1;
+        var reportedStats = new DeduplicationStatistics(
+            Status: "Deduplication complete",
+            CurrentPath: null,
+            Progress: 1.0,
+            FilesTotal: 10,
+            FilesProcessed: 10,
+            FilesSkipped: 1,
+            FilesFailed: 0,
+            BytesTotal: 10 * 1024 * 1024,
+            BytesProcessed: 10 * 1024 * 1024,
+            ClustersScanned: 2560,
+            ClustersDeduplicated: 512,
+            BytesSaved: 2 * 1024 * 1024,
+            HashMatches: 512,
+            HashCollisions: 0,
+            BytesPerSecond: 50 * 1024 * 1024,
+            ClustersPerSecond: 12800,
+            FilesPerSecond: 50.0,
+            ElapsedMilliseconds: 200,
+            VerifiedByteByByte: true);
+
+        var result = Run(volume, request, dedupe: (req, _, report, checkpoint, _) =>
+        {
+            checkpoint();
+            dedupeCalledWhenScansWas = volume.Scans;
+            Assert.True(req.VerifyDeduplicationMatches);
+            report(reportedStats with { Status = "Deduplicating ReFS clusters", Progress = 0.5, CurrentPath = @"V:\file.bin" });
+            return new DeduplicationResult(reportedStats, []);
+        });
+
+        Assert.Equal(0, dedupeCalledWhenScansWas); // Must run BEFORE ScanVolume!
+        Assert.Equal(JobState.Partial, result.State);
+        Assert.NotNull(result.Deduplication);
+        Assert.Equal(512, result.Deduplication!.ClustersDeduplicated);
+        Assert.Equal(2 * 1024 * 1024, result.Deduplication.BytesSaved);
+        Assert.Equal(12800, result.Deduplication.ClustersPerSecond);
+        Assert.Equal(50.0, result.Deduplication.FilesPerSecond);
+        Assert.True(result.Deduplication.VerifiedByteByByte);
+        Assert.Contains(result.Warnings!, w => w.Contains("512 clusters deduplicated") && w.Contains("clusters/s") && w.Contains("files/s"));
+    }
+
+    [Fact]
+    public void DeduplicationPreStepSkipsCleanlyOnNonRefsVolume()
+    {
+        var fatInfo = Info with { FileSystem = "FAT32" };
+        var volume = new StubRefsVolume { VolumeInfo = fatInfo };
+        var request = Request(Operation.Analyze) with { DeduplicateBeforeDefrag = true };
+        bool dedupeCalled = false;
+
+        var result = Run(volume, request, dedupe: (_, _, _, _, _) =>
+        {
+            dedupeCalled = true;
+            return DeduplicationResult.Empty;
+        });
+
+        Assert.False(dedupeCalled);
+        Assert.Equal(JobState.Partial, result.State);
+        Assert.Equal("Skipped · deduplication requires ReFS", result.Deduplication?.Status);
+        Assert.Contains(result.Warnings!, w => w.Contains("requires ReFS"));
+    }
+
+    [Fact]
+    public void TryFindExtentRangeHandlesContiguousMultiExtentAndSparseRanges()
+    {
+        ExtentRefCount[] extents =
+        [
+            new(0, 100, 4, 1),
+            new(4, 200, 4, 3),
+            new(8, -1, 4, 0),
+            new(12, 300, 4, 1)
+        ];
+
+        int cursor = 0;
+        Assert.True(RefsDeduplication.TryFindExtentRange(extents, ref cursor, 0, 2, out long lcn0, out uint ref0));
+        Assert.Equal(100, lcn0);
+        Assert.Equal(1u, ref0);
+
+        Assert.True(RefsDeduplication.TryFindExtentRange(extents, ref cursor, 3, 2, out long lcn1, out uint ref1));
+        Assert.Equal(103, lcn1);
+        Assert.Equal(3u, ref1);
+
+        Assert.False(RefsDeduplication.TryFindExtentRange(extents, ref cursor, 8, 2, out _, out _));
+
+        Assert.True(RefsDeduplication.TryFindExtentRange(extents, ref cursor, 12, 4, out long lcn2, out uint ref2));
+        Assert.Equal(300, lcn2);
+        Assert.Equal(1u, ref2);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(65537)]
+    public void InvalidDeduplicationChunkClustersRejected(int chunkClusters)
+    {
+        var req = Request(Operation.Analyze) with { DeduplicateBeforeDefrag = true, DeduplicationChunkClusters = chunkClusters };
+        Assert.Throws<ArgumentException>(() => req.Validate());
+    }
+
     private static byte[] Page(long start, long available, byte[] bits)
     {
         byte[] page = new byte[16 + bits.Length];
@@ -207,7 +316,8 @@ public sealed class RefsTests
         return page;
     }
 
-    private static JobSnapshot Run(StubRefsVolume volume, JobRequest request, Action? maintenance = null)
+    private static JobSnapshot Run(StubRefsVolume volume, JobRequest request, Action? maintenance = null,
+        Func<JobRequest, VolumeInfo, Action<DeduplicationStatistics>, Action, CancellationToken, DeduplicationResult>? dedupe = null)
     {
         string root = Path.Combine(Path.GetTempPath(), "Tedd.Defrag.RefsTests", Guid.NewGuid().ToString("N"));
         try
@@ -219,7 +329,7 @@ public sealed class RefsTests
                 checkpoint();
                 maintenance?.Invoke();
                 report("Windows fixture result");
-            }).Run(request, default);
+            }, runDeduplication: dedupe).Run(request, default);
             return Assert.IsType<JobSnapshot>(store.ReadReport(request.Id));
         }
         finally

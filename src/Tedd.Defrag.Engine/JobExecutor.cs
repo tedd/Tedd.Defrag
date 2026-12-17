@@ -43,6 +43,7 @@ public sealed class JobExecutor
     private readonly Func<JobRequest, IJobVolume> openVolume;
     private readonly Action<JobRequest, VolumeInfo, Action<string>, Action, CancellationToken> runMaintenance;
     private readonly Func<JobRequest, VolumeInfo, Action<CompressionProgress>, Action, CancellationToken, CompressionResult> runCompression;
+    private readonly Func<JobRequest, VolumeInfo, Action<DeduplicationStatistics>, Action, CancellationToken, DeduplicationResult> runDeduplication;
     private readonly Func<VolumeLayout, Action, CancellationToken, CompressionInventoryResult>? readCompressionInventory;
     private readonly Func<FileSystemSupport, IFileSystemDefragger> resolveDefragger;
 
@@ -51,12 +52,14 @@ public sealed class JobExecutor
         Action<JobRequest, VolumeInfo, Action<string>, Action, CancellationToken>? runMaintenance = null,
         Func<JobRequest, VolumeInfo, Action<CompressionProgress>, Action, CancellationToken, CompressionResult>? runCompression = null,
         Func<VolumeLayout, Action, CancellationToken, CompressionInventoryResult>? readCompressionInventory = null,
-        Func<FileSystemSupport, IFileSystemDefragger>? resolveDefragger = null)
+        Func<FileSystemSupport, IFileSystemDefragger>? resolveDefragger = null,
+        Func<JobRequest, VolumeInfo, Action<DeduplicationStatistics>, Action, CancellationToken, DeduplicationResult>? runDeduplication = null)
     {
         this.store = store;
         this.openVolume = openVolume;
         this.runMaintenance = runMaintenance ?? WindowsMaintenance.Run;
         this.runCompression = runCompression ?? NtfsCompression.Run;
+        this.runDeduplication = runDeduplication ?? RefsDeduplication.Run;
         this.readCompressionInventory = readCompressionInventory;
         this.resolveDefragger = resolveDefragger ?? FileSystemDefragger.Get;
     }
@@ -81,8 +84,13 @@ public sealed class JobExecutor
             null, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         CompressionInventoryResult compressionInventory = CompressionInventoryResult.Empty;
         DateTimeOffset? compressionObservedAt = null;
+        DeduplicationResult deduplication = DeduplicationResult.Empty;
+        DeduplicationStatistics? deduplicationStats = request.DeduplicateBeforeDefrag
+            ? DeduplicationStatistics.NotConfigured with { Status = "Waiting to start", VerifiedByteByByte = request.VerifyDeduplicationMatches }
+            : null;
         bool layoutIndexDirty = false;
         bool compressionSupported = false;
+        bool deduplicationSupported = false;
         long scannedRecords = 0;
         FileLayout[]? summarizedFiles = null;
         FileSummary[]? fileSummaries = null;
@@ -96,6 +104,7 @@ public sealed class JobExecutor
             using var volume = openVolume(request);
             volumeInfo = volume.Info;
             compressionSupported = volume.FileSystem.SupportsCompression;
+            deduplicationSupported = volume.FileSystem.SupportsDeduplication;
             FileSystemCapabilities.Validate(volume.Info.FileSystem, request.Operation);
             bool external = FileSystemCapabilities.IsWindowsMaintenance(request.Operation);
             string? maintenanceFlag = external ? WindowsMaintenance.Validate(request, volume.Info) : null;
@@ -150,6 +159,39 @@ public sealed class JobExecutor
                 message = $"Compression skipped on {volume.Info.FileSystem}; preparing analysis";
                 Publish(true);
             }
+            if (request.DeduplicateBeforeDefrag && deduplicationSupported)
+            {
+                state = request.Preview ? JobState.Planning : JobState.Running;
+                progress = 0;
+                message = request.Preview ? "Inspecting ReFS clusters for deduplication before analysis" : "Deduplicating ReFS clusters before analysis";
+                Publish(true);
+                deduplication = runDeduplication(request, volume.Info, stats =>
+                {
+                    deduplicationStats = stats;
+                    progress = stats.Progress;
+                    message = FormatDeduplicationProgress(stats);
+                    Publish();
+                }, Checkpoint, token);
+                deduplicationStats = deduplication.Statistics;
+                AddWarnings(deduplication.Warnings);
+                var s = deduplication.Statistics;
+                string dedupeSummary = request.Preview
+                    ? $"Deduplication preview scanned {s.ClustersScanned:N0} clusters across {s.FilesProcessed:N0} files: {s.ClustersDeduplicated:N0} clusters ({Format.Bytes(s.BytesSaved)}) would be deduplicated; {s.HashCollisions:N0} hash mismatches."
+                    : $"Deduplication scanned {s.ClustersScanned:N0} clusters across {s.FilesProcessed:N0} files: {s.ClustersDeduplicated:N0} clusters deduplicated ({Format.Bytes(s.BytesSaved)} saved) at {Format.Bytes((long)s.BytesPerSecond)}/s, {s.ClustersPerSecond:N0} clusters/s, {s.FilesPerSecond:N1} files/s; {s.HashCollisions:N0} hash mismatches.";
+                AddWarnings([dedupeSummary]);
+                state = JobState.Scanning; progress = 0; message = "Preparing analysis after deduplication"; Publish(true);
+            }
+            else if (request.DeduplicateBeforeDefrag)
+            {
+                deduplicationStats = DeduplicationStatistics.NotConfigured with
+                {
+                    Status = "Skipped · deduplication requires ReFS",
+                    VerifiedByteByByte = request.VerifyDeduplicationMatches
+                };
+                AddWarnings([$"{volume.Info.Root} uses {volume.Info.FileSystem}. Deduplication pre-step was skipped because block-cloning deduplication requires ReFS; {request.Operation} continues without deduplication."]);
+                message = $"Deduplication skipped on {volume.Info.FileSystem}; preparing analysis";
+                Publish(true);
+            }
             layout = ScanVolume();
             UpdateConditionMetrics();
             layoutIndexDirty = true;
@@ -160,7 +202,7 @@ public sealed class JobExecutor
                 SaveLayoutIndex();
             }
             Publish(true);
-            if (request.Operation == Operation.Analyze) { state = layout!.Complete && compression.FilesFailed == 0 ? JobState.Completed : JobState.Partial; message = CompressionSummary() + (layout.Complete ? "Analysis complete. " : "Analysis complete; file coverage is partial. ") + ScopeSummary(); progress = 1; totalProgress = 1; return; }
+            if (request.Operation == Operation.Analyze) { state = layout!.Complete && compression.FilesFailed == 0 && (deduplicationStats?.FilesFailed ?? 0) == 0 ? JobState.Completed : JobState.Partial; message = CompressionSummary() + DeduplicationSummary() + (layout.Complete ? "Analysis complete. " : "Analysis complete; file coverage is partial. ") + ScopeSummary(); progress = 1; totalProgress = 1; return; }
             if (external || request.Operation == Operation.ZeroFreeSpace)
             {
                 if (request.Preview) { state = JobState.Completed; progress = 1; message = external
@@ -368,7 +410,7 @@ public sealed class JobExecutor
                 compressionInventory.TotalFiles, compressionInventory.TotalSize, compressionInventory.BytesSaved,
                 compressionProgress.FilesProcessed, compressionProgress.FilesWaiting, compressionProgress.BytesTotal,
                 compressionProgress.BytesProcessed, compressionProgress.BytesWaiting, compressionProgress.Status,
-                compressionProgress.Path, totalProgress, compressionObservedAt));
+                compressionProgress.Path, totalProgress, compressionObservedAt, deduplicationStats));
             lastPublish = clock.ElapsedMilliseconds;
         }
         void UpdateConditionMetrics()
@@ -427,6 +469,11 @@ public sealed class JobExecutor
         }
         string CompressionSummary() => request.CompressionTargets.Length == 0 || request.Preview || !compressionSupported ? ""
             : $"Compression: {compression.FilesChanged:N0} changed, {compression.FilesSkipped:N0} skipped, {compression.FilesFailed:N0} unable to change (data unaffected); {Format.StorageDelta(compression.BytesSaved)}. ";
+        string DeduplicationSummary() => !request.DeduplicateBeforeDefrag || !deduplicationSupported || deduplicationStats == null ? ""
+            : $"Deduplication: {deduplicationStats.ClustersDeduplicated:N0} clusters ({Format.Bytes(deduplicationStats.BytesSaved)} saved), {Format.Bytes((long)deduplicationStats.BytesPerSecond)}/s, {deduplicationStats.ClustersPerSecond:N0} clusters/s, {deduplicationStats.FilesPerSecond:N1} files/s. ";
+        static string FormatDeduplicationProgress(DeduplicationStatistics s) =>
+            $"{s.Status} · {s.Progress * 100:0.0}% · {Format.Bytes((long)s.BytesPerSecond)}/s · {s.ClustersPerSecond:N0} clusters/s · {s.FilesPerSecond:N1} files/s · {s.ClustersDeduplicated:N0} deduped ({Format.Bytes(s.BytesSaved)} saved)" +
+            (s.CurrentPath != null ? $" · {s.CurrentPath}" : "");
         string ScopeSummary() => request.SelectedPaths.Length == 0
             ? "Optimization scope: entire volume."
             : $"Optimization scope: {request.SelectedPaths.Length:N0} inclusion {(request.SelectedPaths.Length == 1 ? "rule" : "rules")}; other files are outside this job.";
