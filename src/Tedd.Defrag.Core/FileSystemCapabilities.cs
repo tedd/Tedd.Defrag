@@ -20,6 +20,8 @@ public static class FileSystemCapabilities
     {
         var support = Get(fileSystem);
         if (!support.Supports(operation)) throw new NotSupportedException(
-            $"{operation} is unavailable on {fileSystem}; custom placement and metadata optimization require NTFS. Supported operations: {string.Join(", ", Enum.GetValues<Operation>().Where(support.Supports))}. Windows determines maintenance availability for the volume.");
+            support.SupportsCustomRelocation
+                ? $"{operation} is unavailable on {fileSystem}; NTFS metadata optimization and unsupported maintenance operations require NTFS. Supported operations: {string.Join(", ", Enum.GetValues<Operation>().Where(support.Supports))}."
+                : $"{operation} is unavailable on {fileSystem}; custom placement and metadata optimization require NTFS or FAT. Supported operations: {string.Join(", ", Enum.GetValues<Operation>().Where(support.Supports))}. Windows determines maintenance availability for the volume.");
     }
 }

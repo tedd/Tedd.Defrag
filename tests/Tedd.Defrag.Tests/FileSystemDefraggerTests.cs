@@ -10,7 +10,7 @@ namespace Tedd.Defrag.Tests;
 public sealed class FileSystemDefraggerTests
 {
     [Fact]
-    public void RegistryResolvesNtfsDefraggerAndLeavesFatAndRefsUnregistered()
+    public void RegistryResolvesNtfsAndFatDefraggersAndLeavesRefsUnregistered()
     {
         var ntfs = FileSystemCapabilities.Get("NTFS");
         var fat = FileSystemCapabilities.Get("FAT32");
@@ -20,16 +20,40 @@ public sealed class FileSystemDefraggerTests
         Assert.IsType<NtfsDefragger>(FileSystemDefragger.Get(ntfs));
         Assert.True(ntfs.SupportsCompression);
         Assert.True(ntfs.SupportsDirtyCheck);
+        Assert.False(ntfs.RequiresMoveVerification);
 
-        Assert.Null(FileSystemDefragger.Find(fat));
-        Assert.Throws<NotSupportedException>(() => FileSystemDefragger.Get(fat));
+        Assert.IsType<FatDefragger>(FileSystemDefragger.Find(fat));
+        Assert.IsType<FatDefragger>(FileSystemDefragger.Get(fat));
         Assert.False(fat.SupportsCompression);
-        Assert.False(fat.SupportsDirtyCheck);
+        Assert.True(fat.SupportsDirtyCheck);
+        Assert.True(fat.RequiresMoveVerification);
 
         Assert.Null(FileSystemDefragger.Find(refs));
         Assert.Throws<NotSupportedException>(() => FileSystemDefragger.Get(refs));
         Assert.False(refs.SupportsCompression);
         Assert.False(refs.SupportsDirtyCheck);
+        Assert.False(refs.RequiresMoveVerification);
+    }
+
+    [Fact]
+    public void FatDefraggerSupportsOnlyFatCustomDefragOperations()
+    {
+        IFileSystemDefragger defragger = new FatDefragger();
+        var ntfs = FileSystemCapabilities.Get("NTFS");
+        var fat = FileSystemCapabilities.Get("FAT32");
+        var refs = FileSystemCapabilities.Get("ReFS");
+
+        foreach (var operation in Enum.GetValues<Operation>())
+        {
+            bool expectedFat = operation is not (Operation.Analyze or Operation.ZeroFreeSpace)
+                && !FileSystemCapabilities.IsWindowsMaintenance(operation)
+                && fat.Supports(operation);
+            Assert.Equal(expectedFat, defragger.Supports(fat, operation));
+            Assert.False(defragger.Supports(ntfs, operation));
+            Assert.False(defragger.Supports(refs, operation));
+        }
+
+        Assert.False(defragger.Supports(fat, (Operation)999));
     }
 
     [Fact]

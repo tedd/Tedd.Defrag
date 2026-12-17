@@ -6,8 +6,12 @@ public static class MaintenanceRecommendation
         int eligibleFilesAtThreshold, int observedFilesAtThreshold)
     {
         if (!FileSystemCapabilities.IsSupported(volume.FileSystem)) return [];
-        if (!FileSystemCapabilities.Get(volume.FileSystem).UsesDirectoryScan)
-            return SelectSteps(volume.SeekPenalty, volume.TrimEnabled, mftExtents, fragmentedDirectoryIndexes, eligibleFilesAtThreshold);
+        var support = FileSystemCapabilities.Get(volume.FileSystem);
+        if (support.SupportsCustomRelocation)
+            return SelectSteps(volume.SeekPenalty, volume.TrimEnabled,
+                support.Supports(Operation.OptimizeMft) ? mftExtents : 0,
+                support.Supports(Operation.DirectoryIndexes) ? fragmentedDirectoryIndexes : 0,
+                eligibleFilesAtThreshold);
         if (volume.SeekPenalty == null) return [Operation.Automatic];
         var steps = new List<Operation>();
         if (volume.SeekPenalty == true && observedFilesAtThreshold > 0) steps.Add(Operation.WindowsDefrag);

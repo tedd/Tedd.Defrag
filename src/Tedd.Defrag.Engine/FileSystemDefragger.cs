@@ -6,10 +6,12 @@ namespace Tedd.Defrag.Engine;
 public static class FileSystemDefragger
 {
     private static readonly IFileSystemDefragger Ntfs = new NtfsDefragger();
+    private static readonly IFileSystemDefragger Fat = new FatDefragger();
 
     public static IFileSystemDefragger? Find(FileSystemSupport fileSystem) => fileSystem switch
     {
         NtfsFileSystem => Ntfs,
+        FatFileSystem => Fat,
         _ => null
     };
 

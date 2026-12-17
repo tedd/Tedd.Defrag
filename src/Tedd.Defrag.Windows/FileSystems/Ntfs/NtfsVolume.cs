@@ -37,13 +37,7 @@ public sealed unsafe class NtfsVolume : IDisposable
         }
         catch { Handle.Dispose(); throw; }
     }
-    public bool IsDirty()
-    {
-        Span<byte> output = stackalloc byte[4];
-        int n = NativeIo.Control(Handle, PInvoke.FSCTL_IS_VOLUME_DIRTY, [], output);
-        if (n < 4) throw new IOException("Cannot determine volume dirty state.");
-        return (BinaryPrimitives.ReadUInt32LittleEndian(output) & 1) != 0;
-    }
+    public bool IsDirty() => VolumeOperations.IsDirty(Handle);
     public byte[] ReadBitmap(int memoryMiB, Action<double>? progress, CancellationToken token, Action<ScanMapUpdate>? mapProgress = null)
         => VolumeBitmap.Read(Handle, TotalClusters, memoryMiB, progress, token, mapProgress);
     /// <summary>Read a filesystem-restored record. Use TryParseFileSystemRecord, never raw-record fixups.</summary>
@@ -72,14 +66,6 @@ public sealed unsafe class NtfsVolume : IDisposable
         return (((ulong)info.nFileIndexHigh << 32) | info.nFileIndexLow, info.dwFileAttributes, info.nNumberOfLinks, FileSystemQueries.FinalPath(file));
     }
     public void Move(SafeFileHandle file, PlannedMove move, SafeFileHandle? volumeHandle = null)
-    {
-        if (move.Clusters is <= 0 or > uint.MaxValue || move.DestinationLcn < 0 || move.DestinationLcn > TotalClusters - move.Clusters)
-            throw new ArgumentOutOfRangeException(nameof(move));
-        MOVE_FILE_DATA data = new() { FileHandle = new(file.DangerousGetHandle()), StartingVcn = move.Vcn, StartingLcn = move.DestinationLcn, ClusterCount = (uint)move.Clusters };
-        var input = new ReadOnlySpan<byte>(&data, sizeof(MOVE_FILE_DATA));
-        NativeIo.Control(volumeHandle ?? Handle, PInvoke.FSCTL_MOVE_FILE, input, [], out int error);
-        GC.KeepAlive(file);
-        if (error != 0) throw new Win32Exception(error);
-    }
+        => VolumeOperations.Move(volumeHandle ?? Handle, file, move, TotalClusters);
     public void Dispose() => Handle.Dispose();
 }

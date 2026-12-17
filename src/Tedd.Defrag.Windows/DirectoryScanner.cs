@@ -23,7 +23,9 @@ internal sealed class DirectoryScanner
         var warnings = new List<string>
         {
             fileSystem.CoverageDescription,
-            $"{volume.FileSystem} observations are live. Custom relocation is unavailable; use WindowsDefrag or Automatic for Windows-managed maintenance."
+            fileSystem.SupportsCustomRelocation
+                ? $"{volume.FileSystem} observations are live. File relocation uses Windows FSCTL_MOVE_FILE with mandatory post-move verification; directory clusters and filesystem metadata are not moved."
+                : $"{volume.FileSystem} observations are live. Custom relocation is unavailable; use WindowsDefrag or Automatic for Windows-managed maintenance."
         };
         var rules = new PathRules(request.SelectedPaths, request.Exclusions);
         var pending = new Stack<IEnumerator<FileSystemInfo>>();
@@ -74,7 +76,10 @@ internal sealed class DirectoryScanner
                     { skipped++; continue; }
                     // GET_RETRIEVAL_POINTERS supports FAT and ReFS without raw parsing.
                     Extent[] extents = FileSystemQueries.NormalizeExtents(FileSystemQueries.RetrievalPointers(file, token, checkpoint), totalClusters);
-                    var flags = StreamFlags.AnalysisOnly;
+                    var flags = fileSystem.SupportsCustomRelocation ? StreamFlags.None : StreamFlags.AnalysisOnly;
+                    if ((attributes & (uint)FileAttributes.Compressed) != 0) flags |= StreamFlags.Compressed;
+                    if ((attributes & (uint)FileAttributes.Encrypted) != 0) flags |= StreamFlags.Encrypted;
+                    if ((attributes & (uint)FileAttributes.SparseFile) != 0) flags |= StreamFlags.Sparse;
                     if (rules.IsExcluded(entry.FullName)) flags |= StreamFlags.Excluded;
                     if (extents.Any(e => e.IsSparse)) flags |= StreamFlags.Sparse;
                     observed = new(nextId++, entry.FullName, "", flags, ((FileInfo)entry).Length,

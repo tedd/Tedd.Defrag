@@ -16,7 +16,7 @@ internal static class JobVolume
         {
             NtfsFileSystem => new NtfsJobVolume(request),
             RefsFileSystem => new RefsJobVolume(info),
-            FatFileSystem => new FatJobVolume(info),
+            FatFileSystem => new FatJobVolume(info, !request.Preview && request.Operation != Operation.Analyze),
             _ => throw new NotSupportedException($"No volume implementation for {info.FileSystem}.")
         };
     }

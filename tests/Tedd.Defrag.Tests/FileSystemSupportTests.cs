@@ -18,15 +18,22 @@ public sealed class FileSystemSupportTests
     {
         var support = Assert.IsType<FatFileSystem>(FileSystemCapabilities.Get(fileSystem));
         Assert.True(support.UsesDirectoryScan);
-        Assert.Equal(Operation.WindowsDefrag, support.DefaultDefrag);
-        Assert.Equal(Operation.Automatic, support.DefaultOptimization);
+        Assert.True(support.SupportsCustomRelocation);
+        Assert.True(support.SupportsDirtyCheck);
+        Assert.True(support.RequiresMoveVerification);
+        Assert.Equal(Operation.MinimumWrite, support.DefaultDefrag);
+        Assert.Equal(Operation.MinimumWrite, support.DefaultOptimization);
         foreach (var operation in Enum.GetValues<Operation>())
-            Assert.Equal(operation is Operation.Analyze or Operation.ReTrim or Operation.WindowsDefrag or Operation.Automatic,
-                support.Supports(operation));
+        {
+            bool expected = operation is not (Operation.OptimizeMft or Operation.DirectoryIndexes or Operation.SlabConsolidate or Operation.ZeroFreeSpace);
+            Assert.Equal(expected, support.Supports(operation));
+        }
         var info = Info(fileSystem);
         using var volume = JobVolume.Open(new() { Volume = info.Root }, info);
         Assert.IsType<FatJobVolume>(volume);
-        Assert.Throws<NotSupportedException>(() => volume.ExecuteMove(null!, default, new([], []), true));
+        Assert.Throws<MovePreconditionException>(() => volume.ExecuteMove(
+            new(1, @"V:\data.bin", ":ads", StreamFlags.None, 4096, 0, 0, [new(0, 0, 1)]),
+            new(1, 0, 0, 0, 1, 1), new([], []), true));
     }
 
     [Fact]
