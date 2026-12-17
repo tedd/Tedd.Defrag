@@ -251,7 +251,18 @@ public sealed class LayoutPlanner
             if (extents.Length == 0) continue;
             bool pack = request.Operation == Operation.PrepareShrink;
             long total = 0;
-            foreach (var e in extents) total = checked(total + e.Length);
+            bool allocatedInBitmap = true;
+            foreach (var e in extents)
+            {
+                if (e.IsSparse || e.Lcn < 0 || e.Length <= 0 || e.End > layout.TotalClusters ||
+                    BitmapOperations.CountRange(layout.Bitmap, e.Lcn, e.Length) != e.Length)
+                {
+                    allocatedInBitmap = false;
+                    break;
+                }
+                total = checked(total + e.Length);
+            }
+            if (!allocatedInBitmap) { blocked++; continue; }
             if (pack)
             {
                 long boundary = request.ShrinkBoundaryBytes / layout.Volume.BytesPerCluster;

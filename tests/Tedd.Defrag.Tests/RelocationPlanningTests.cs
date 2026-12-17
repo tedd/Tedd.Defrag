@@ -250,6 +250,51 @@ public sealed class RelocationPlanningTests
     }
 
     [Theory]
+    [InlineData(Operation.PackAndDefrag)]
+    [InlineData(Operation.Alphabetical)]
+    public void LiveScanOverlappingFileExtentsDoNotCrashRelocationPlanner(Operation operation)
+    {
+        // On a live NTFS volume, a raw MFT scan takes tens of seconds; a file scanned early can be
+        // deleted and its clusters reallocated to a file scanned later, producing overlapping LCNs.
+        var layout = Layout(64,
+            File(32, new Extent(0, 20, 4)),                  // Stale file scanned early
+            File(33, new Extent(0, 20, 4)),                  // Live file reusing exact same LCNs
+            File(34, new Extent(0, 22, 4)),                  // Partial overlap with [20..24)
+            File(35, new Extent(0, 40, 2), new Extent(2, 50, 2)), // Healthy fragmented file
+            File(36, new Extent(0, 56, 3)));                 // Healthy movable file
+
+        var moves = Execute(layout, operation);
+
+        Assert.NotEmpty(moves);
+        Assert.Equal(1, layout.Table.GetExtents(3).Length); // File 35 defragmented
+        Assert.Equal(1, layout.Table.GetExtents(4).Length); // File 36 packed/ordered
+    }
+
+    [Theory]
+    [InlineData(Operation.PackAndDefrag)]
+    [InlineData(Operation.Alphabetical)]
+    [InlineData(Operation.MinimumWrite)]
+    [InlineData(Operation.Pack)]
+    public void LiveScanExtentInBitmapFreeSpaceDoesNotCrashOrOverlap(Operation operation)
+    {
+        // RawMftScanner reads the volume bitmap before scanning the MFT, so files created during
+        // the scan can report extents whose clusters are still 0 (free) in layout.Bitmap.
+        var layout = Layout(64,
+            File(32, new Extent(0, 10, 4), new Extent(4, 18, 2)), // Created after bitmap read
+            File(33, new Extent(0, 40, 2), new Extent(2, 50, 2)), // Healthy fragmented file
+            File(34, new Extent(0, 56, 3)));                      // Healthy movable file
+        // Simulate file 32's clusters being free in the earlier bitmap snapshot.
+        BitmapOperations.SetRange(layout.Bitmap, 10, 4, false);
+        BitmapOperations.SetRange(layout.Bitmap, 18, 2, false);
+
+        var moves = Execute(layout, operation);
+
+        Assert.NotEmpty(moves);
+        if (operation != Operation.Pack)
+            Assert.Equal(1, layout.Table.GetExtents(1).Length); // File 33 defragmented
+    }
+
+    [Theory]
     [InlineData(Operation.Alphabetical, false, false)]
     [InlineData(Operation.Alphabetical, true, false)]
     [InlineData(Operation.Alphabetical, false, true)]

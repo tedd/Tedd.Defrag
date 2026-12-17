@@ -68,7 +68,9 @@ internal sealed class PackPlanningState
                 }
                 eligible[index] = 1;
                 foreach (var extent in files.GetExtents(index))
-                    if (!extent.IsSparse && extent.Lcn > firstDestination) sourceCount = checked(sourceCount + 1);
+                    if (!extent.IsSparse && extent.Lcn > firstDestination && extent.End <= layout.TotalClusters &&
+                        BitmapOperations.CountRange(layout.Bitmap, extent.Lcn, extent.Length) == extent.Length)
+                        sourceCount = checked(sourceCount + 1);
             }
             indexProgress?.Invoke(files.Count);
 
@@ -80,7 +82,8 @@ internal sealed class PackPlanningState
                 if (eligible[index] == 0) continue;
                 foreach (var extent in files.GetExtents(index))
                 {
-                    if (extent.IsSparse || extent.Lcn <= firstDestination) continue;
+                    if (extent.IsSparse || extent.Lcn <= firstDestination || extent.End > layout.TotalClusters ||
+                        BitmapOperations.CountRange(layout.Bitmap, extent.Lcn, extent.Length) != extent.Length) continue;
                     ulong lcn = (ulong)extent.Lcn;
                     if (lcn > maxLcn) maxLcn = lcn;
                     sources[position++] = new(index, extent.Vcn, extent.Lcn, extent.Length);
@@ -88,6 +91,19 @@ internal sealed class PackPlanningState
             }
             if (position != sources.Length) Array.Resize(ref sources, position);
             PackSourceRadixSort.Sort(sources, maxLcn, sortProgress, checkpoint, cancellationToken);
+            // Drop any overlapping extents introduced by live MFT scan mutation so source LCNs stay strictly disjoint.
+            if (sources.Length > 1)
+            {
+                int kept = 1;
+                long prevEnd = sources[0].Lcn + sources[0].Length;
+                for (int i = 1; i < sources.Length; i++)
+                {
+                    if (sources[i].Lcn < prevEnd) continue;
+                    sources[kept++] = sources[i];
+                    prevEnd = sources[i].Lcn + sources[i].Length;
+                }
+                if (kept != sources.Length) Array.Resize(ref sources, kept);
+            }
             return new(files, sources, destinations, blockedFiles, considered, blocked);
         }
         finally { ArrayPool<byte>.Shared.Return(eligible); }

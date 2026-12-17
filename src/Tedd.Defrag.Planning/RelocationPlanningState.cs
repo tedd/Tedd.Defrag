@@ -66,13 +66,8 @@ internal sealed class RelocationPlanningState
                     ref readonly FileEntry file = ref files[index];
                     ReadOnlySpan<Extent> extents = files.GetExtents(index);
                     if (!file.Movable || !rules.IsSelected(files, index) || rules.IsExcluded(files, index) || blockedFiles?.Contains(file.FileId) == true || !HasDenseVcns(extents)) continue;
+                    if (!TryClaimExtents(extents, domain, layout.TotalClusters, out long totalLen)) continue;
                     eligible[index] = 1;
-                    long totalLen = 0;
-                    foreach (var extent in extents)
-                    {
-                        totalLen = checked(totalLen + extent.Length);
-                        BitmapOperations.SetRange(domain, extent.Lcn, extent.Length, false);
-                    }
                     lengths[index] = totalLen;
                 }
             }
@@ -85,13 +80,8 @@ internal sealed class RelocationPlanningState
                     ReadOnlySpan<Extent> extents = files.GetExtents(index);
                     if (!file.Movable || !rules.IsSelected(files, index) || rules.IsExcluded(files, index) || blockedFiles?.Contains(file.FileId) == true || !HasDenseVcns(extents)) continue;
                     if (!CanSupport(in file, defragRequest)) continue;
+                    if (!TryClaimExtents(extents, domain, layout.TotalClusters, out long totalLen)) continue;
                     eligible[index] = 1;
-                    long totalLen = 0;
-                    foreach (var extent in extents)
-                    {
-                        totalLen = checked(totalLen + extent.Length);
-                        BitmapOperations.SetRange(domain, extent.Lcn, extent.Length, false);
-                    }
                     lengths[index] = totalLen;
                 }
             }
@@ -287,6 +277,27 @@ internal sealed class RelocationPlanningState
         if ((file.Flags & StreamFlags.Metadata) != 0)
             return request.Operation == Operation.OptimizeMft && (file.FileId & 0xFFFFFFFFFFFF) == 0;
         return (file.Flags & StreamFlags.Directory) == 0 || request.Operation == Operation.DirectoryIndexes;
+    }
+
+    private static bool TryClaimExtents(ReadOnlySpan<Extent> extents, byte[] domain, long totalClusters, out long totalLen)
+    {
+        totalLen = 0;
+        for (int i = 0; i < extents.Length; i++)
+        {
+            var extent = extents[i];
+            if (extent.IsSparse || extent.Lcn < 0 || extent.Length <= 0 || extent.End > totalClusters ||
+                BitmapOperations.CountRange(domain, extent.Lcn, extent.Length) != extent.Length)
+            {
+                // Roll back any clusters already cleared for earlier extents of this file.
+                for (int j = 0; j < i; j++)
+                    BitmapOperations.SetRange(domain, extents[j].Lcn, extents[j].Length, true);
+                totalLen = 0;
+                return false;
+            }
+            BitmapOperations.SetRange(domain, extent.Lcn, extent.Length, false);
+            totalLen = checked(totalLen + extent.Length);
+        }
+        return totalLen > 0;
     }
 
     private static bool HasDenseVcns(ReadOnlySpan<Extent> extents)
