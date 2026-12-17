@@ -11,18 +11,20 @@ internal sealed class MapPointerInput : IDisposable
     private readonly UIElement _view;
     private readonly Action<float, float> _start, _drag;
     private readonly Action<float, float>? _hover;
+    private readonly Action? _leave;
     private readonly Func<Task> _end;
     private readonly Action _cancel;
     private readonly Func<float, float, bool, Task>? _zoom;
-    private readonly PointerEventHandler _pressed, _moved, _released, _cancelled, _wheel;
+    private readonly PointerEventHandler _pressed, _moved, _released, _cancelled, _wheel, _exited;
     private readonly ManipulationModes _originalManipulationMode;
     private uint? _pointer;
 
     public MapPointerInput(UIElement view, Action<float, float> start, Action<float, float> drag,
-        Func<Task> end, Action cancel, Action<float, float>? hover = null, Func<float, float, bool, Task>? zoom = null)
+        Func<Task> end, Action cancel, Action<float, float>? hover = null, Func<float, float, bool, Task>? zoom = null,
+        Action? leave = null)
     {
-        _view = view; _start = start; _drag = drag; _end = end; _cancel = cancel; _hover = hover; _zoom = zoom;
-        _pressed = Pressed; _moved = Moved; _released = Released; _cancelled = Cancelled; _wheel = Wheel;
+        _view = view; _start = start; _drag = drag; _end = end; _cancel = cancel; _hover = hover; _zoom = zoom; _leave = leave;
+        _pressed = Pressed; _moved = Moved; _released = Released; _cancelled = Cancelled; _wheel = Wheel; _exited = Exited;
         _originalManipulationMode = view.ManipulationMode;
         view.ManipulationMode = ManipulationModes.None;
         view.AddHandler(UIElement.PointerPressedEvent, _pressed, true);
@@ -31,6 +33,7 @@ internal sealed class MapPointerInput : IDisposable
         view.AddHandler(UIElement.PointerCanceledEvent, _cancelled, true);
         view.AddHandler(UIElement.PointerCaptureLostEvent, _cancelled, true);
         view.AddHandler(UIElement.PointerWheelChangedEvent, _wheel, true);
+        view.AddHandler(UIElement.PointerExitedEvent, _exited, true);
     }
 
     private void Pressed(object sender, PointerRoutedEventArgs e)
@@ -80,6 +83,11 @@ internal sealed class MapPointerInput : IDisposable
         await _zoom((float)point.Position.X, (float)point.Position.Y, point.Properties.MouseWheelDelta > 0);
     }
 
+    private void Exited(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_pointer.HasValue) _leave?.Invoke();
+    }
+
     public void Dispose()
     {
         if (_pointer.HasValue) { _pointer = null; _view.ReleasePointerCaptures(); _cancel(); }
@@ -89,6 +97,7 @@ internal sealed class MapPointerInput : IDisposable
         _view.RemoveHandler(UIElement.PointerCanceledEvent, _cancelled);
         _view.RemoveHandler(UIElement.PointerCaptureLostEvent, _cancelled);
         _view.RemoveHandler(UIElement.PointerWheelChangedEvent, _wheel);
+        _view.RemoveHandler(UIElement.PointerExitedEvent, _exited);
         _view.ManipulationMode = _originalManipulationMode;
     }
 }

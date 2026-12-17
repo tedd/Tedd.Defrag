@@ -1,13 +1,13 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Text.Json;
+using Microsoft.Maui.Storage;
 using Tedd.Defrag.Client;
 using Tedd.Defrag.Core;
 using Tedd.Defrag.Persistence;
 using Tedd.Defrag.Update;
 using Tedd.Defrag.Visualization;
 using Tedd.Defrag.Windows;
-using Tedd.Maui;
 using WinUIElement = Microsoft.UI.Xaml.UIElement;
 using WinUIWindow = Microsoft.UI.Xaml.Window;
 
@@ -15,12 +15,12 @@ namespace Tedd.Defrag.Desktop;
 
 public partial class MainPage : ContentPage
 {
+    private const string MapViewModePreferenceKey = "visualization.mapViewMode";
     private readonly DefragClient _client = new();
     private readonly JobStore _store = new();
-    private readonly DiskMapDrawable _map = new();
-    private readonly MapOverviewDrawable _overview = new();
-    private WriteableBitmap? _diskBitmap, _overviewBitmap;
-    private bool _mapRetryQueued, _overviewRetryQueued, _mapResizeQueued, _overviewResizeQueued;
+    private readonly GpuDiskMapRenderer _map = new();
+    private readonly GpuOverviewRenderer _overview = new();
+    private readonly GpuRenderScheduler _scheduler;
     private readonly Dictionary<string, VolumeSession> _volumeSessions = new(StringComparer.OrdinalIgnoreCase);
     private readonly ObservableCollection<RuleEditorItem> _fileRules = [];
     private readonly ObservableCollection<RuleEditorItem> _exclusionRules = [];
@@ -75,13 +75,16 @@ public partial class MainPage : ContentPage
     public MainPage()
     {
         InitializeComponent();
-        DiskMap.Drawable = MapOverview.Drawable = new InputSurfaceDrawable();
-        DiskMap.SizeChanged += (_, _) => QueueMapResize();
-        MapOverview.SizeChanged += (_, _) => QueueOverviewResize();
-        DiskMap.HandlerChanged += OnDiskMapHandlerChanged;
-        MapOverview.HandlerChanged += OnMapOverviewHandlerChanged;
-        OnDiskMapHandlerChanged(this, EventArgs.Empty);
-        OnMapOverviewHandlerChanged(this, EventArgs.Empty);
+        _scheduler = new GpuRenderScheduler(OnAnimationTick, InvalidateGpuCanvases);
+        DiskMap.CreateResources += (sender, _) => _map.CreateResources(sender);
+        DiskMap.Draw += (sender, args) => _map.Draw(sender, args.DrawingSession);
+        MapOverview.CreateResources += (sender, _) => _overview.CreateResources(sender);
+        MapOverview.Draw += (sender, args) => _overview.Draw(sender, args.DrawingSession, _map.Animation);
+        DiskMap.SizeChanged += (_, _) => RedrawMap();
+        MapOverview.SizeChanged += (_, _) => RedrawOverview();
+        DiskMap.NativeCanvasChanged += OnDiskMapNativeCanvasChanged;
+        MapOverview.NativeCanvasChanged += OnMapOverviewNativeCanvasChanged;
+        RestoreMapViewMode();
         ThemePicker.ItemsSource = new[] { "Follow Windows", "Light", "Dark" };
         _settingTheme = true;
         ThemePicker.SelectedItem = (Application.Current as App)?.ThemePreference switch
@@ -106,15 +109,17 @@ public partial class MainPage : ContentPage
         Loaded += async (_, _) => { if (Application.Current is App app) app.PaletteChanged += OnMapPaletteChanged; OnMapPaletteChanged(this, EventArgs.Empty); _timer.Start(); _ = CheckForUpdate(); await RefreshVolumes(); await AttachActiveJobs(); };
         Unloaded += (_, _) => { _timer.Stop(); if (Application.Current is App app) app.PaletteChanged -= OnMapPaletteChanged; };
     }
+    internal void AttachWindow(WinUIWindow? window) => _scheduler.AttachWindow(window);
+
     internal void Shutdown()
     {
         if (Interlocked.Exchange(ref _shuttingDown, 1) != 0) return;
         _timer.Stop();
+        _scheduler.Dispose();
         _mapInput?.Dispose(); _mapInput = null;
         _overviewInput?.Dispose(); _overviewInput = null;
-        DiskMapBitmap.Source = MapOverviewBitmap.Source = null;
-        _diskBitmap?.Dispose(); _overviewBitmap?.Dispose();
-        _diskBitmap = _overviewBitmap = null;
+        _map.Dispose();
+        _overview.Dispose();
         SaveDesktopSettings();
         try
         {
@@ -137,77 +142,88 @@ public partial class MainPage : ContentPage
         }
     }
 
-    private static WriteableBitmap EnsureBitmap(WriteableBitmapView view, ref WriteableBitmap? bitmap, int width, int height)
+    private bool OnAnimationTick(float dt) => _map.Animation.Step(dt);
+
+    private void InvalidateGpuCanvases()
     {
-        if (bitmap != null && bitmap.Width == width && bitmap.Height == height) return bitmap;
-        var old = bitmap;
-        bitmap = new WriteableBitmap(width, height);
-        view.Source = bitmap;
-        old?.Dispose();
-        return bitmap;
+        if (Volatile.Read(ref _shuttingDown) != 0) return;
+        DiskMap.Invalidate();
+        MapOverview.Invalidate();
     }
 
-    private static (int Width, int Height, int Padding) PixelSize(VisualElement view)
+    private void SyncOverviewAnimationBounds(bool snap = false)
     {
-        double density = DeviceDisplay.Current.MainDisplayInfo.Density;
-        return (Math.Max(1, (int)Math.Round(view.Width * density)),
-            Math.Max(1, (int)Math.Round(view.Height * density)), Math.Max(1, (int)Math.Round(density)));
-    }
-
-    private void QueueMapResize()
-    {
-        if (_mapResizeQueued) return;
-        _mapResizeQueued = true;
-        Dispatcher.DispatchDelayed(TimeSpan.FromMilliseconds(75), () => { _mapResizeQueued = false; RedrawMap(); });
-    }
-
-    private void QueueOverviewResize()
-    {
-        if (_overviewResizeQueued) return;
-        _overviewResizeQueued = true;
-        Dispatcher.DispatchDelayed(TimeSpan.FromMilliseconds(75), () => { _overviewResizeQueued = false; RedrawOverview(); });
+        if (_overview.TotalClusters <= 0)
+        {
+            _map.Animation.SetOverviewRange(0f, 1f, snap: true);
+            return;
+        }
+        float start = (float)((double)_overview.StartCluster / _overview.TotalClusters);
+        float end = (float)((double)(_overview.StartCluster + _overview.ClusterCount) / _overview.TotalClusters);
+        _map.Animation.SetOverviewRange(start, end, snap: snap);
     }
 
     private void RedrawMap()
     {
-        if (DiskMap.Width <= 0 || DiskMap.Height <= 0 || Volatile.Read(ref _shuttingDown) != 0) return;
-        _map.SetViewport((float)DiskMap.Width, (float)DiskMap.Height);
-        _hoveredMapCell = -1;
+        if (Volatile.Read(ref _shuttingDown) != 0) return;
+        if (DiskMap.Width > 0 && DiskMap.Height > 0)
+            _map.SetViewport((float)DiskMap.Width, (float)DiskMap.Height);
         MapEmptyMessage.Text = _map.EmptyMessage;
         MapEmptyMessage.IsVisible = _map.Cells.Length == 0;
-        var (width, height, padding) = PixelSize(DiskMap);
-        var bitmap = EnsureBitmap(DiskMapBitmap, ref _diskBitmap, width, height);
-        if (!bitmap.TryBeginWrite(out var write))
-        {
-            if (!_mapRetryQueued)
-            {
-                _mapRetryQueued = true;
-                Dispatcher.DispatchDelayed(TimeSpan.FromMilliseconds(16), () => { _mapRetryQueued = false; RedrawMap(); });
-            }
-            return;
-        }
-        try { _map.Rasterize(write.Pixels, bitmap.Stride / sizeof(uint), width, height, padding); }
-        finally { write.Dispose(); }
+        _scheduler.Wake();
     }
 
     private void RedrawOverview()
     {
-        if (MapOverview.Width <= 0 || MapOverview.Height <= 0 || Volatile.Read(ref _shuttingDown) != 0) return;
-        _overview.SetViewport((float)MapOverview.Width);
-        var (width, height, _) = PixelSize(MapOverview);
-        var bitmap = EnsureBitmap(MapOverviewBitmap, ref _overviewBitmap, width, height);
-        if (!bitmap.TryBeginWrite(out var write))
-        {
-            if (!_overviewRetryQueued)
-            {
-                _overviewRetryQueued = true;
-                Dispatcher.DispatchDelayed(TimeSpan.FromMilliseconds(16), () => { _overviewRetryQueued = false; RedrawOverview(); });
-            }
-            return;
-        }
-        try { _overview.Rasterize(write.Pixels, bitmap.Stride / sizeof(uint), width, height); }
-        finally { write.Dispose(); }
+        if (Volatile.Read(ref _shuttingDown) != 0) return;
+        if (MapOverview.Width > 0)
+            _overview.SetViewport((float)MapOverview.Width);
+        SyncOverviewAnimationBounds();
+        _scheduler.Wake();
     }
+
+    private void RestoreMapViewMode()
+    {
+        string saved = Preferences.Default.Get(MapViewModePreferenceKey, nameof(MapViewMode.Linear));
+        _map.ViewMode = Enum.TryParse<MapViewMode>(saved, out var mode) ? mode : MapViewMode.Linear;
+        UpdateMapModeButtons();
+    }
+
+    private void SetMapViewMode(MapViewMode mode)
+    {
+        if (_map.ViewMode == mode) return;
+        _map.ViewMode = mode;
+        Preferences.Default.Set(MapViewModePreferenceKey, mode.ToString());
+        _hoveredMapCell = -1;
+        _map.ClearHover();
+        UpdateMapModeButtons();
+        RedrawMap();
+    }
+
+    private void UpdateMapModeButtons()
+    {
+        SetModeButtonStyle(ModeLinearButton, _map.ViewMode == MapViewMode.Linear);
+        SetModeButtonStyle(ModeHilbertButton, _map.ViewMode == MapViewMode.Hilbert);
+        SetModeButtonStyle(ModeRadialButton, _map.ViewMode == MapViewMode.Radial);
+    }
+
+    private static void SetModeButtonStyle(Button button, bool active)
+    {
+        if (active)
+        {
+            button.SetDynamicResource(Button.BackgroundColorProperty, "NavSelected");
+            button.SetDynamicResource(Button.TextColorProperty, "Accent");
+        }
+        else
+        {
+            button.BackgroundColor = Colors.Transparent;
+            button.SetDynamicResource(Button.TextColorProperty, "Muted");
+        }
+    }
+
+    private void OnMapModeLinear(object? sender, EventArgs e) => SetMapViewMode(MapViewMode.Linear);
+    private void OnMapModeHilbert(object? sender, EventArgs e) => SetMapViewMode(MapViewMode.Hilbert);
+    private void OnMapModeRadial(object? sender, EventArgs e) => SetMapViewMode(MapViewMode.Radial);
     private async Task CheckForUpdate()
     {
         if (_updateCheckStarted) return;
@@ -526,6 +542,10 @@ public partial class MainPage : ContentPage
         // The sampled cells describe allocation, but the worker's volume geometry defines
         // the display bounds. This preserves leading and trailing free volume space.
         bool buildingMap = snapshot.ObservedAt == null && snapshot.Map != null;
+        bool isScanning = snapshot.State == JobState.Scanning || (buildingMap && !snapshot.IsTerminal);
+        bool isRunning = snapshot.State is JobState.Running or JobState.Planning;
+        _map.Animation.SetJobActivity(isScanning, isRunning, (float)Math.Clamp(snapshot.Progress, 0, 1));
+        if (isScanning || isRunning) _scheduler.Wake();
         long totalClusters = snapshot.TotalClusters > 0 ? snapshot.TotalClusters :
             layout?.TotalClusters > 0 ? layout.TotalClusters : session.Cells.Sum(cell => cell.Clusters);
         bool mapChanged = !ReferenceEquals(_overview.Cells, session.Cells) || _overview.TotalClusters != totalClusters;
@@ -854,7 +874,9 @@ public partial class MainPage : ContentPage
     private void OnMapPaletteChanged(object? sender, EventArgs e)
     {
         if (Application.Current is not App app) return;
-        _map.Palette = _overview.Palette = app.ClusterPalette;
+        _map.SetPalette(app.ClusterPalette, app.IsDarkTheme);
+        _overview.Palette = app.ClusterPalette;
+        _overview.IsDark = app.IsDarkTheme;
         RedrawMap(); RedrawOverview();
     }
     private void OnThemeChanged(object? sender, EventArgs e)
@@ -963,6 +985,7 @@ public partial class MainPage : ContentPage
     private void ShowSettings(bool settings)
     {
         OverviewContent.IsVisible = ActionContent.IsVisible = !settings; SettingsContent.IsVisible = settings;
+        _scheduler.SetSurfaceVisible(!settings);
         if (settings)
         {
             OverviewButton.BackgroundColor = Colors.Transparent;
@@ -1123,7 +1146,10 @@ public partial class MainPage : ContentPage
     }
     private void HoverMap(float x, float y)
     {
-        int index = _map.Hit(x, y); if (index < 0) return;
+        int index = _map.Hit(x, y);
+        _map.SetHover(index, x, y);
+        _scheduler.Wake();
+        if (index < 0) { _hoveredMapCell = -1; return; }
         if (index == _hoveredMapCell) return;
         _hoveredMapCell = index;
         var range = _map.CellRange(index); var c = _map.Cells[index]; double n = Math.Max(1, c.Clusters);
@@ -1135,6 +1161,12 @@ public partial class MainPage : ContentPage
         CellDetail.Text = $"LCN {range.Start:N0}–{range.End - 1:N0} · {c.Clusters:N0} clusters · {c.Allocated / n:P0} allocated · {c.Fragmented / n:P0} fragmented · {c.Metadata / n:P0} metadata · {c.Excluded / n:P0} immovable / excluded";
         if (_map.IsSampled) CellDetail.Text += " · estimated from summary cells";
     }
+    private void LeaveMap()
+    {
+        _hoveredMapCell = -1;
+        _map.ClearHover();
+        _scheduler.Wake();
+    }
     private void PreviewOverview(float x)
     {
         long center = _overview.ClusterAt(x);
@@ -1142,16 +1174,16 @@ public partial class MainPage : ContentPage
         if (_pendingPanStart != _map.StartCluster && CurrentSession is { } session)
             ApplySampledRegion(session, _pendingPanStart, _map.ClusterCount);
     }
-    private void OnDiskMapHandlerChanged(object? sender, EventArgs e)
+    private void OnDiskMapNativeCanvasChanged(object? sender, Microsoft.Graphics.Canvas.UI.Xaml.CanvasControl? view)
     {
         _mapInput?.Dispose(); _mapInput = null;
-        if (DiskMap.Handler?.PlatformView is WinUIElement view)
-            _mapInput = new(view, StartMapInteraction, DragMapInteraction, EndMapInteraction, CancelMapInteraction, HoverMap, ZoomMapAtPointer);
+        if (view != null)
+            _mapInput = new(view, StartMapInteraction, DragMapInteraction, EndMapInteraction, CancelMapInteraction, HoverMap, ZoomMapAtPointer, LeaveMap);
     }
-    private void OnMapOverviewHandlerChanged(object? sender, EventArgs e)
+    private void OnMapOverviewNativeCanvasChanged(object? sender, Microsoft.Graphics.Canvas.UI.Xaml.CanvasControl? view)
     {
         _overviewInput?.Dispose(); _overviewInput = null;
-        if (MapOverview.Handler?.PlatformView is WinUIElement view)
+        if (view != null)
             _overviewInput = new(view, (x, _) => { _regionRequest++; PreviewOverview(x); }, (x, _) => PreviewOverview(x),
                 () => LoadRegion(_pendingPanStart, _map.ClusterCount), CancelMapInteraction,
                 zoom: (x, _, inward) => ZoomAt(_overview.ClusterAt(x), inward));
@@ -1615,10 +1647,10 @@ public partial class MainPage : ContentPage
     {
         string report = $"{snapshot.State}: {snapshot.Message}\n\n" +
             $"Planned moves: {snapshot.PlannedMoves:N0}\nAttempted moves: {snapshot.AttemptedMoves:N0}\n" +
-            $"Verified moves: {snapshot.VerifiedMoves:N0}\nFailed moves: {snapshot.FailedMoves:N0}\n" +
+            $"Verified moves: {snapshot.VerifiedMoves:N0}\nUnable to move: {snapshot.FailedMoves:N0}\n" +
             $"Streams considered: {snapshot.FilesConsidered:N0}\nConstrained streams: {snapshot.FilesBlocked:N0}\n" +
             $"Relocated: {Format.Bytes(snapshot.BytesMoved)}\n" +
-            $"Compression: {snapshot.CompressionFilesChanged:N0} changed, {snapshot.CompressionFilesSkipped:N0} skipped, {snapshot.CompressionFilesFailed:N0} failed; {Format.StorageDelta(snapshot.CompressionBytesSaved)}\n" +
+            $"Compression: {snapshot.CompressionFilesChanged:N0} changed, {snapshot.CompressionFilesSkipped:N0} skipped, {snapshot.CompressionFilesFailed:N0} unable to change (data unaffected); {Format.StorageDelta(snapshot.CompressionBytesSaved)}\n" +
             (snapshot.CompressionObservedAt.HasValue || snapshot.CompressedFileCount > 0
                 ? $"Compressed inventory: {snapshot.CompressedFileCount:N0} files; {Format.Bytes(snapshot.CompressedBytesSaved)} saved\n"
                 : "Compressed inventory: not inspected\n") +
@@ -1701,8 +1733,4 @@ public partial class MainPage : ContentPage
         public string Status => File.Status;
     }
     private sealed record PolicyOption(string Icon, string Name, string Description, Operation Operation);
-    private sealed class InputSurfaceDrawable : IDrawable
-    {
-        public void Draw(ICanvas canvas, RectF dirtyRect) { }
-    }
 }

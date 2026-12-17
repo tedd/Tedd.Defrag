@@ -38,6 +38,7 @@ public partial class App : Application
     };
 
     public MapPalette ClusterPalette { get; private set; } = MapPalette.Light;
+    public bool IsDarkTheme { get; private set; }
     public event EventHandler? PaletteChanged;
 
     public string ThemePreference { get; private set; } = "System";
@@ -72,10 +73,11 @@ public partial class App : Application
 
     private void ApplyPalette(AppTheme theme)
     {
-        var palette = theme == AppTheme.Dark ? DarkPalette : LightPalette;
+        IsDarkTheme = theme == AppTheme.Dark;
+        var palette = IsDarkTheme ? DarkPalette : LightPalette;
         foreach (var (key, value) in palette)
             Resources[key] = Color.FromArgb(value);
-        ClusterPalette = theme == AppTheme.Dark ? MapPalette.Dark : MapPalette.Light;
+        ClusterPalette = IsDarkTheme ? MapPalette.Dark : MapPalette.Light;
         var map = ClusterPalette;
         foreach (var (key, value) in new Dictionary<string, uint>
         {
@@ -93,6 +95,7 @@ public partial class App : Application
         var page = new MainPage();
         var window = new Window(page)
         { Title = "Tedd Defrag · Advanced Defrag, Open Source, Free", Width = 1440, Height = 960, MinimumWidth = 1160, MinimumHeight = 760 };
+        window.HandlerChanged += (_, _) => page.AttachWindow(window.Handler?.PlatformView as Microsoft.UI.Xaml.Window);
         window.Destroying += (_, _) => page.Shutdown();
         return window;
     }
