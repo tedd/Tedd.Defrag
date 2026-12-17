@@ -1,9 +1,9 @@
 using System.Diagnostics;
 using System.ComponentModel;
 using Tedd.Defrag.Core;
+using Tedd.Defrag.Core.FileSystems;
 using Tedd.Defrag.Maintenance;
 using Tedd.Defrag.Persistence;
-using Tedd.Defrag.Planning;
 using Tedd.Defrag.Visualization;
 using Tedd.Defrag.Windows;
 
@@ -44,18 +44,21 @@ public sealed class JobExecutor
     private readonly Action<JobRequest, VolumeInfo, Action<string>, Action, CancellationToken> runMaintenance;
     private readonly Func<JobRequest, VolumeInfo, Action<CompressionProgress>, Action, CancellationToken, CompressionResult> runCompression;
     private readonly Func<VolumeLayout, Action, CancellationToken, CompressionInventoryResult>? readCompressionInventory;
+    private readonly Func<FileSystemSupport, IFileSystemDefragger> resolveDefragger;
 
     public JobExecutor(JobStore store) : this(store, JobVolume.Open) { }
     internal JobExecutor(JobStore store, Func<JobRequest, IJobVolume> openVolume,
         Action<JobRequest, VolumeInfo, Action<string>, Action, CancellationToken>? runMaintenance = null,
         Func<JobRequest, VolumeInfo, Action<CompressionProgress>, Action, CancellationToken, CompressionResult>? runCompression = null,
-        Func<VolumeLayout, Action, CancellationToken, CompressionInventoryResult>? readCompressionInventory = null)
+        Func<VolumeLayout, Action, CancellationToken, CompressionInventoryResult>? readCompressionInventory = null,
+        Func<FileSystemSupport, IFileSystemDefragger>? resolveDefragger = null)
     {
         this.store = store;
         this.openVolume = openVolume;
         this.runMaintenance = runMaintenance ?? WindowsMaintenance.Run;
         this.runCompression = runCompression ?? NtfsCompression.Run;
         this.readCompressionInventory = readCompressionInventory;
+        this.resolveDefragger = resolveDefragger ?? FileSystemDefragger.Get;
     }
 
     public void Run(JobRequest request, CancellationToken token)
@@ -78,7 +81,6 @@ public sealed class JobExecutor
             null, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         CompressionInventoryResult compressionInventory = CompressionInventoryResult.Empty;
         DateTimeOffset? compressionObservedAt = null;
-        bool noMovesPlanned = false;
         bool layoutIndexDirty = false;
         bool compressionSupported = false;
         long scannedRecords = 0;
@@ -87,18 +89,17 @@ public sealed class JobExecutor
         int fragmentedFileCount = 0;
         long lastFileSummary = -5000;
         WorkProgress? scanWork = null, planningWork = null, executionWork = null;
-        var executionWatch = new Stopwatch(); var moveActivity = new WorkerActivity();
         var explorer = new LayoutExplorerStore(store);
         try
         {
             Checkpoint();
             using var volume = openVolume(request);
             volumeInfo = volume.Info;
-            compressionSupported = FileSystemCapabilities.IsNtfs(volume.Info.FileSystem);
+            compressionSupported = volume.FileSystem.SupportsCompression;
             FileSystemCapabilities.Validate(volume.Info.FileSystem, request.Operation);
             bool external = FileSystemCapabilities.IsWindowsMaintenance(request.Operation);
             string? maintenanceFlag = external ? WindowsMaintenance.Validate(request, volume.Info) : null;
-            if (!request.Preview && request.Operation != Operation.Analyze && !volume.FileSystem.UsesDirectoryScan && volume.IsDirty())
+            if (!request.Preview && request.Operation != Operation.Analyze && volume.FileSystem.SupportsDirtyCheck && volume.IsDirty())
                 throw new IOException($"The {volume.Info.FileSystem} volume is dirty. Resolve filesystem errors before optimization.");
             if (!request.Preview && request.Operation is not (Operation.Analyze or Operation.ReTrim or Operation.SlabConsolidate or Operation.Automatic or Operation.ZeroFreeSpace)
                 && volume!.Info.SeekPenalty != true && !request.AllowSsdRelocation)
@@ -132,7 +133,7 @@ public sealed class JobExecutor
                 AddWarnings(compression.Warnings);
                 string summary = request.Preview
                     ? $"Compression preview matched {compression.FilesMatched:N0} files; no compression changes were made."
-                    : $"Compression processed {compression.FilesMatched:N0} files before analysis: {compression.FilesChanged:N0} changed, {compression.FilesSkipped:N0} already compliant or skipped, {compression.FilesFailed:N0} failed.";
+                    : $"Compression processed {compression.FilesMatched:N0} files before analysis: {compression.FilesChanged:N0} changed, {compression.FilesSkipped:N0} already compliant or skipped, {compression.FilesFailed:N0} could not be changed (file data is unaffected).";
                 AddWarnings([summary]);
                 state = JobState.Scanning; progress = 0; message = "Preparing analysis after compression"; Publish(true);
             }
@@ -185,165 +186,82 @@ public sealed class JobExecutor
                 return;
             }
             if (layout == null) throw new IOException("The allocation layout is unavailable.");
+            var defragger = resolveDefragger(volume.FileSystem);
+            if (!defragger.Supports(volume.FileSystem, request.Operation))
+                throw new NotSupportedException($"{request.Operation} is not supported by the {volume.Info.FileSystem} defragger.");
             var rules = new PathRules(request.SelectedPaths, request.Exclusions);
-            estimatedMoveBytes = JobProgressEstimate.MoveBytes(layout, request, rules, Checkpoint);
-            totalProgress = 0;
-            bool ordered = request.Operation is Operation.Alphabetical or Operation.Size or Operation.Created or Operation.Modified or Operation.Extension or Operation.DirectoryLocality;
-            using var session = new PlanningSession();
-            var planner = new LayoutPlanner();
-            while (request.MaxMoveBytes == 0 || moved < request.MaxMoveBytes)
-            {
-                Checkpoint();
-                bool continuingPlan = session.HasActivePlan(request.Operation);
-                if (!continuingPlan)
+            var defragContext = new DefragContext(
+                volume,
+                request,
+                rules,
+                () => layout!,
+                map,
+                ScopeSummary(),
+                compression.FilesFailed > 0,
+                Checkpoint,
+                () => pacing.Restart(),
+                Pace,
+                (phase, move, detail) => store.Journal(request.Id, new(DateTimeOffset.UtcNow, phase, move, detail)),
+                (warning, max) => { if (warnings.Count < max) warnings.Add(warning); },
+                AddWarnings,
+                (nextState, nextProgress, nextMessage, force) =>
                 {
-                    state = JobState.Planning; progress = 0; message = "Calculating eligible placements"; Publish(true);
-                }
-                var plan = planner.Plan(layout, request with { MaxMoveBytes = request.MaxMoveBytes == 0 ? 0 : request.MaxMoveBytes - moved }, token, session,
-                    p =>
-                    {
-                        planningWork = p;
-                        if (!continuingPlan) { message = p.Phase; progress = p.Total > 0 ? (double)p.Completed / p.Total : 0; Publish(); }
-                    }, Checkpoint);
-                long batchPlannedBytes = plan.ClustersToMove * layout.Volume.BytesPerCluster;
-                filesConsidered = Math.Max(filesConsidered, plan.FilesConsidered);
-                filesBlocked = plan.FilesBlocked;
-                if (plan.Moves.Length == 0) { noMovesPlanned = plannedMoves == 0; break; }
-                plannedBytes += batchPlannedBytes; plannedMoves += plan.Moves.Length;
-                if (request.Preview)
+                    state = nextState;
+                    progress = nextProgress;
+                    if (nextMessage != null) message = nextMessage;
+                    Publish(force);
+                },
+                (nextProgress, nextMessage, force) =>
                 {
-                    foreach (var move in plan.Moves) MapAggregator.Activity(map, layout.TotalClusters, move.DestinationLcn, move.Clusters, false);
-                    state = JobState.Completed; progress = 1;
-                    message = $"Preview of first batch: {plan.Moves.Length:N0} moves · {Format.Bytes(batchPlannedBytes)} · {plan.FilesBlocked:N0} constrained files. Execution continues through further batches. No writes performed. " + ScopeSummary(); return;
-                }
-                state = JobState.Running; int failuresBeforeBatch = failedMoves; bool allocationUncertain = false;
-                // Metadata moves remain serial. User queue depth applies to independent ordinary files.
-                int depth = request.Operation is Operation.OptimizeMft or Operation.DirectoryIndexes or Operation.DirectoryLocality
-                    ? 1 : request.Resources.MoveQueueDepth;
-                if (!executionWatch.IsRunning) { executionWatch.Start(); pacing.Restart(); }
-                var batchWatch = Stopwatch.StartNew(); long bytesBeforeBatch = moved;
-                progress = 0;
-                executionWork = new("Starting batch", 0, plan.Moves.Length, "batch moves", depth);
-                Publish(true);
-                MoveScheduler.Run(plan.Moves, depth, move =>
+                    if (nextProgress.HasValue) progress = nextProgress.Value;
+                    if (nextMessage != null) message = nextMessage;
+                    Publish(force);
+                },
+                value => totalProgress = value,
+                value => estimatedMoveBytes = value,
+                work => planningWork = work,
+                work => executionWork = work,
+                work => scanWork = work,
+                (batchPlannedBytes, batchPlannedMoves, considered, blocked) =>
                 {
-                    Checkpoint(); var file = layout.Files[move.FileIndex];
-                    if (session.BlockedFiles.Contains(file.FileId)) return false;
-                    Pace(move.Clusters * layout.Volume.BytesPerCluster);
-                    Checkpoint(); message = file.Path;
-                    MapAggregator.Activity(map, layout.TotalClusters, move.SourceLcn, move.Clusters, false);
-                    Publish();
-                    store.Journal(request.Id, new(DateTimeOffset.UtcNow, "intent", move));
-                    attemptedMoves++;
-                    return true;
-                }, move =>
+                    plannedBytes += batchPlannedBytes;
+                    plannedMoves += batchPlannedMoves;
+                    filesConsidered = Math.Max(filesConsidered, considered);
+                    filesBlocked = blocked;
+                },
+                () => attemptedMoves++,
+                (moveBytes, verified) =>
                 {
-                    moveActivity.Enter();
-                    try { volume.ExecuteMove(layout.Files[move.FileIndex], move, rules, request.Resources.VerifyMoves); }
-                    finally { moveActivity.Exit(); }
-                }, (move, error) =>
+                    moved += moveBytes;
+                    if (verified) verifiedMoves++;
+                },
+                () => failedMoves++,
+                () => layoutIndexDirty = true,
+                SaveLayoutIndex,
+                onlyIfDue => { if (!onlyIfDue || clock.ElapsedMilliseconds - lastPublish >= 1000) MapAggregator.Build(layout!, map); },
+                Publish,
+                refreshToken =>
                 {
-                    var file = layout.Files[move.FileIndex];
-                    try
-                    {
-                        if (error != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error).Throw();
-                        // With immediate verification disabled, the final mandatory scan reconciles this optimistic model.
-                        LayoutMutation.Apply(layout, move);
-                    }
-                    catch (Exception e) when (e is Win32Exception or IOException or InvalidOperationException)
-                    {
-                        bool notSubmitted = e is MovePreconditionException;
-                        if (notSubmitted) session.MoveRejected(move); else allocationUncertain = true;
-                        failedMoves++; session.BlockFile(file.FileId);
-                        layout.Files[move.FileIndex] = file with { Flags = file.Flags | StreamFlags.Excluded };
-                        store.Journal(request.Id, new(DateTimeOffset.UtcNow, notSubmitted ? "preflight-rejected" : "reconcile-required", move, e.Message));
-                        if (warnings.Count < 50) warnings.Add($"{file.Path}: {e.Message}");
-                        return;
-                    }
-                    session.MoveVerified(move);
+                    layout = layout! with { Bitmap = volume.ReadBitmap(request, Checkpoint, refreshToken) };
                     layoutIndexDirty = true;
-                    moved += move.Clusters * layout.Volume.BytesPerCluster;
-                    if (request.Resources.VerifyMoves) verifiedMoves++;
-                    // Publication failures must stop dispatch, not count a verified native move as failed too.
-                    store.Journal(request.Id, new(DateTimeOffset.UtcNow, request.Resources.VerifyMoves ? "verified" : "awaiting-final-scan", move));
-                    if (clock.ElapsedMilliseconds - lastPublish >= 1000) MapAggregator.Build(layout, map);
-                    MapAggregator.Activity(map, layout.TotalClusters, move.DestinationLcn, move.Clusters, true);
-                    Publish();
-                }, Checkpoint, (completed, pending, peak) =>
+                    MapAggregator.Build(layout, map);
+                    SaveLayoutIndex();
+                    return layout;
+                },
+                _ =>
                 {
-                    progress = (double)completed / plan.Moves.Length;
-                    executionWork = new(request.Resources.VerifyMoves ? "Relocating and verifying" : "Relocating; final scan pending", completed, plan.Moves.Length, "batch moves", depth,
-                        moveActivity.Active, moveActivity.Peak, moveActivity.Active, moveActivity.Peak, moved - bytesBeforeBatch, batchWatch.ElapsedMilliseconds,
-                        request.Resources.VerifyMoves ? $"{volume.Info.FileSystem} filesystem I/O; scalar validation" : $"{volume.Info.FileSystem} filesystem I/O; final full scan will reconcile allocation",
-                        request.Resources.VerifyMoves
-                            ? $"{pending:N0} submitted requests pending (peak {peak:N0}); {verifiedMoves:N0} verified, {failedMoves:N0} failed. Per-file sequences stay serial; metadata queue depth is 1. Device scheduling remains under Windows control."
-                            : $"{pending:N0} submitted requests pending (peak {peak:N0}); {attemptedMoves - failedMoves:N0} completed, {failedMoves:N0} failed. Per-file sequences stay serial; metadata queue depth is 1. Device scheduling remains under Windows control.");
-                    Publish(completed == plan.Moves.Length);
+                    ReleaseLayoutForRescan();
+                    layout = BuildMap(ReadScan());
+                    UpdateConditionMetrics();
+                    layoutIndexDirty = true;
+                    AddWarnings(layout.Warnings);
+                    return layout;
                 });
-                if (failedMoves > failuresBeforeBatch && allocationUncertain)
-                {
-                    // An indeterminate request may have changed allocation before
-                    // verification failed. Refresh before rebuilding speculative state.
-                    state = JobState.Scanning; progress = 0;
-                    message = $"Refreshing allocation after {failedMoves - failuresBeforeBatch:N0} failed moves; continuing with other files";
-                    scanWork = new("Refreshing allocation", 0, 0, "clusters", ActiveWorkers: 1, PeakWorkers: 1, Detail: "Indeterminate bitmap refresh before the physical plan can be rebuilt.");
-                    Publish(true);
-                    layout = layout with { Bitmap = volume.ReadBitmap(request, Checkpoint, token) };
-                    scanWork = scanWork with { Phase = "Allocation refreshed", ActiveWorkers = 0, InFlightIo = 0 };
-                    // An ambiguous move invalidates speculative physical cursors.
-                    // Rebuild them from the verified bitmap before continuing.
-                    session.InvalidateAllocationPlan(request.Operation);
-                    layoutIndexDirty = true; MapAggregator.Build(layout, map); SaveLayoutIndex();
-                }
-                else if (failedMoves > failuresBeforeBatch)
-                {
-                    // Reconstruct reservations for every skipped move while retaining final targets.
-                    session.InvalidateAllocationPlan(request.Operation);
-                }
-            }
-            totalProgress = .99;
-            state = JobState.Scanning; progress = 0; scanWork = null;
-            message = "Reconciling actual allocation after execution"; Publish(true);
-            var placementGoals = session.CapturePlacementGoals();
-            session.ResetPhysicalPlan();
-            ReleaseLayoutForRescan();
-            layout = BuildMap(ReadScan());
-            UpdateConditionMetrics();
-            layoutIndexDirty = true;
-            AddWarnings(layout.Warnings);
-            bool remainingFragmentation = request.Operation is not (Operation.Pack or Operation.PrepareShrink) && layout.Files.Any(f => f.Fragmented && f.Movable && rules.IsSelected(f.Path) && !rules.IsExcluded(f.Path)
-                && f.Size >= request.MinimumFileBytes && (request.MaximumFileBytes == 0 || f.Size <= request.MaximumFileBytes)
-                && (request.Operation == Operation.OptimizeMft ? (f.FileId & 0xFFFFFFFFFFFF) == 0 : (f.Flags & StreamFlags.Metadata) == 0)
-                && (request.Operation == Operation.DirectoryIndexes ? (f.Flags & StreamFlags.Directory) != 0 : (f.Flags & StreamFlags.Directory) == 0 || request.Operation == Operation.DirectoryLocality)
-                && (request.Operation is not (Operation.MinimumWrite or Operation.FilesOnly) || f.Extents.Length >= request.MinimumFragments));
-            bool budgetReached = request.MaxMoveBytes > 0 && request.MaxMoveBytes - moved < layout.Volume.BytesPerCluster;
-            if (placementGoals != null)
-                foreach (var file in layout.Files)
-                {
-                    if (!placementGoals.TryGetValue((file.FileId, file.StreamName), out var goal)) continue;
-                    if (file.Extents.Length == 1 && file.Extents[0] == new Extent(0, goal.Start, goal.Length))
-                        placementGoals.Remove((file.FileId, file.StreamName));
-                }
-            int unmetPlacements = placementGoals?.Count ?? 0;
-            state = compression.FilesFailed > 0 || failedMoves > 0 || filesBlocked > 0 || !layout.Complete || budgetReached || unmetPlacements > 0 || remainingFragmentation ? JobState.Partial : JobState.Completed;
-            progress = 1; totalProgress = 1;
-            message = CompressionSummary() + (noMovesPlanned
-                ? filesConsidered == 0
-                    ? "No allocated streams matched the selected scope and limits."
-                    : filesBlocked > 0
-                    ? $"No relocations were possible: {filesBlocked:N0} of {filesConsidered:N0} considered files were constrained or ineligible."
-                    : unmetPlacements > 0
-                    ? $"No moves completed; {unmetPlacements:N0} planned placements remain unsatisfied."
-                    : ordered
-                    ? $"Requested layout already satisfied within the selected scope. Streams considered: {filesConsidered:N0}."
-                    : $"No eligible extents required relocation among {filesConsidered:N0} considered files."
-                : (request.Resources.VerifyMoves
-                    ? $"{Format.Bytes(moved)} relocated and verified in {verifiedMoves:N0} moves. "
-                    : $"{Format.Bytes(moved)} relocated in {attemptedMoves - failedMoves:N0} moves; the final scan reconciled the resulting layout. ")
-                    + (failedMoves > 0 ? $"{failedMoves:N0} moves failed across {session.BlockedFiles.Count:N0} files; other eligible files were processed. " : "")
-                    + (unmetPlacements > 0 ? $"{unmetPlacements:N0} planned {(unmetPlacements == 1 ? "placement was" : "placements were")} not confirmed by the final scan. " : "")
-                    + (state == JobState.Partial ? "Budget, eligibility, scan, or placement constraints leave a partial result." : "Eligible optimization complete."))
-                    + (noMovesPlanned && !layout.Complete ? " File coverage is partial." : "") + " " + ScopeSummary();
+            var result = defragger.Defragment(defragContext, token);
+            state = !request.Preview && result.State == JobState.Completed && compression.FilesFailed > 0 ? JobState.Partial : result.State;
+            progress = result.Progress;
+            if (result.TotalProgress.HasValue) totalProgress = result.TotalProgress.Value;
+            message = (request.Preview ? "" : CompressionSummary()) + result.Message;
 
             VolumeLayout? ScanVolume()
             {
@@ -372,7 +290,7 @@ public sealed class JobExecutor
                 BuildMap(observed);
                 if (compressionObservedAt.HasValue) return observed;
                 if (request.Operation != Operation.Analyze && request.CompressionTargets.Length == 0) return observed;
-                if (!observed.Volume.FileSystem.Equals("NTFS", StringComparison.OrdinalIgnoreCase))
+                if (!volume.FileSystem.SupportsCompression)
                 {
                     compressionInventory = CompressionInventoryResult.Empty;
                     return observed;
@@ -508,7 +426,7 @@ public sealed class JobExecutor
                 if (!warnings.Contains(warning, StringComparer.Ordinal)) warnings.Add(warning);
         }
         string CompressionSummary() => request.CompressionTargets.Length == 0 || request.Preview || !compressionSupported ? ""
-            : $"Compression: {compression.FilesChanged:N0} changed, {compression.FilesSkipped:N0} skipped, {compression.FilesFailed:N0} failed; {Format.StorageDelta(compression.BytesSaved)}. ";
+            : $"Compression: {compression.FilesChanged:N0} changed, {compression.FilesSkipped:N0} skipped, {compression.FilesFailed:N0} unable to change (data unaffected); {Format.StorageDelta(compression.BytesSaved)}. ";
         string ScopeSummary() => request.SelectedPaths.Length == 0
             ? "Optimization scope: entire volume."
             : $"Optimization scope: {request.SelectedPaths.Length:N0} inclusion {(request.SelectedPaths.Length == 1 ? "rule" : "rules")}; other files are outside this job.";

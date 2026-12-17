@@ -6,7 +6,7 @@ using Tedd.Defrag.Core.FileSystems;
 
 namespace Tedd.Defrag.Engine;
 
-internal interface IJobVolume : IDisposable
+public interface IJobVolume : IDisposable
 {
     VolumeInfo Info { get; }
     FileSystemSupport FileSystem => FileSystemCapabilities.Get(Info.FileSystem);
@@ -17,4 +17,4 @@ internal interface IJobVolume : IDisposable
 }
 
 /// <summary>The native relocation request was rejected before it was submitted.</summary>
-internal sealed class MovePreconditionException(string message, Exception? innerException = null) : IOException(message, innerException);
+public sealed class MovePreconditionException(string message, Exception? innerException = null) : IOException(message, innerException);
