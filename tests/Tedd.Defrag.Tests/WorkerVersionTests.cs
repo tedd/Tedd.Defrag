@@ -171,6 +171,77 @@ public sealed class WorkerVersionTests
     }
 
     [Fact]
+    public async Task StopIdleWorkerStopsAnIdleBrokerAndWaitsForItToExit()
+    {
+        var broker = new BrokerFixture(BrokerProtocol.BuildVersion);
+
+        bool stopped = await broker.Client.StopIdleWorker();
+
+        Assert.True(stopped);
+        Assert.False(broker.Running);
+        Assert.Equal(["stop", "ping"], broker.Events);
+    }
+
+    [Fact]
+    public async Task StopIdleWorkerLeavesABusyBrokerRunningAndReturnsFalse()
+    {
+        var broker = new BrokerFixture(BrokerProtocol.BuildVersion) { Busy = true };
+
+        bool stopped = await broker.Client.StopIdleWorker();
+
+        Assert.False(stopped);
+        Assert.True(broker.Running);
+        Assert.Equal(["stop"], broker.Events);
+    }
+
+    [Fact]
+    public async Task StopIdleWorkerReturnsTrueWhenNoBrokerIsRunning()
+    {
+        var broker = new BrokerFixture(BrokerProtocol.BuildVersion);
+        await broker.Client.ShutdownWorker();
+        broker.Events.Clear();
+
+        bool stopped = await broker.Client.StopIdleWorker();
+
+        Assert.True(stopped);
+        Assert.Equal(["stop"], broker.Events);
+    }
+
+    [Fact]
+    public async Task GetActiveJobSummariesReturnsOnlyNonTerminalJobsWithoutHydratingMaps()
+    {
+        var broker = new BrokerFixture(BrokerProtocol.BuildVersion);
+        var activeId = Guid.NewGuid();
+        broker.Jobs =
+        [
+            new(activeId, "V:\\", Operation.Pack, JobState.Running, "Relocating", .5, 4096, 100, 3, 20,
+                DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, [new(128, 64, 8, 2, 0, 4, 4)]),
+            new(Guid.NewGuid(), "W:\\", Operation.Analyze, JobState.Completed, "Complete", 1, 0, 100, 0, 20,
+                DateTimeOffset.UtcNow)
+        ];
+
+        var active = await broker.Client.GetActiveJobSummaries();
+
+        var job = Assert.Single(active);
+        Assert.Equal(activeId, job.Id);
+        Assert.Null(job.Map);
+        Assert.Equal(["ping", "list"], broker.Events);
+    }
+
+    [Fact]
+    public async Task GetActiveJobSummariesReturnsEmptyWhenNoBrokerIsRunning()
+    {
+        var broker = new BrokerFixture(BrokerProtocol.BuildVersion);
+        await broker.Client.ShutdownWorker();
+        broker.Events.Clear();
+
+        var active = await broker.Client.GetActiveJobSummaries();
+
+        Assert.Empty(active);
+        Assert.Equal(["ping"], broker.Events);
+    }
+
+    [Fact]
     public void DevelopmentLookupRejectsNewerTimestampFromAnOlderBuild()
     {
         string old = @"D:\repo\src\worker\bin\Debug\worker.exe", current = @"D:\repo\src\worker\bin\Release\worker.exe";

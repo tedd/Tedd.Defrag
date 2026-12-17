@@ -203,6 +203,8 @@ internal static class Program
     {
         // Ctrl+C detaches the viewer. Cancellation is an explicit jobs cancel command.
         using var cts = new CancellationTokenSource();
+        using var completed = new ManualResetEventSlim(false);
+        using var shutdownHook = WindowsShutdown.RegisterConsoleShutdown(_ => cts.Cancel(), completed);
         ConsoleCancelEventHandler handler = (_, e) => { e.Cancel = true; cts.Cancel(); };
         Console.CancelKeyPress += handler;
         try
@@ -230,7 +232,7 @@ internal static class Program
             }
         }
         catch (OperationCanceledException) { return 130; }
-        finally { Console.CancelKeyPress -= handler; }
+        finally { Console.CancelKeyPress -= handler; completed.Set(); }
         return 0;
     }
     private static void PrintJson<T>(T value) => Console.WriteLine(JsonSerializer.Serialize(value, JobStore.Json));

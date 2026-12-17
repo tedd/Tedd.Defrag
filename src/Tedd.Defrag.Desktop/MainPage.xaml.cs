@@ -8,6 +8,7 @@ using Tedd.Defrag.Persistence;
 using Tedd.Defrag.Update;
 using Tedd.Defrag.Visualization;
 using Tedd.Defrag.Windows;
+using Microsoft.UI.Windowing;
 using WinUIElement = Microsoft.UI.Xaml.UIElement;
 using WinUIWindow = Microsoft.UI.Xaml.Window;
 
@@ -33,6 +34,14 @@ public partial class MainPage : ContentPage
     private bool _polling, _refreshing, _submitting;
     private bool _updateCheckStarted;
     private int _shuttingDown;
+    private WinUIWindow? _winUiWindow;
+    private AppWindow? _appWindow;
+    private IDisposable? _windowsShutdownHook;
+    private bool _allowClose;
+    private bool _closingPromptActive;
+    private bool _systemShutdown;
+    private bool _stopWorkerOnExit = true;
+    private bool _workerAlreadyHandled;
     private PreparedUpdate? _updateOnExit;
     private bool _settingTheme;
     private bool _restoringSettings;
@@ -109,28 +118,184 @@ public partial class MainPage : ContentPage
         Loaded += async (_, _) => { if (Application.Current is App app) app.PaletteChanged += OnMapPaletteChanged; OnMapPaletteChanged(this, EventArgs.Empty); _timer.Start(); _ = CheckForUpdate(); await RefreshVolumes(); await AttachActiveJobs(); };
         Unloaded += (_, _) => { _timer.Stop(); if (Application.Current is App app) app.PaletteChanged -= OnMapPaletteChanged; };
     }
-    internal void AttachWindow(WinUIWindow? window) => _scheduler.AttachWindow(window);
+    internal void AttachWindow(WinUIWindow? window)
+    {
+        DetachWindowHooks();
+        _scheduler.AttachWindow(window);
+        _winUiWindow = window;
+        if (window == null || Volatile.Read(ref _shuttingDown) != 0) return;
+        try
+        {
+            _appWindow = window.AppWindow;
+            if (_appWindow != null) _appWindow.Closing += OnAppWindowClosing;
+        }
+        catch { _appWindow = null; }
+        try
+        {
+            nint hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
+            _windowsShutdownHook = WindowsShutdown.RegisterWindowShutdown(hwnd, OnWindowsEndSession);
+        }
+        catch (Exception exception)
+        {
+            System.Diagnostics.Debug.WriteLine(exception);
+        }
+    }
+
+    private void DetachWindowHooks()
+    {
+        if (_appWindow != null)
+        {
+            _appWindow.Closing -= OnAppWindowClosing;
+            _appWindow = null;
+        }
+        _windowsShutdownHook?.Dispose();
+        _windowsShutdownHook = null;
+    }
+
+    private void OnWindowsEndSession()
+    {
+        _systemShutdown = true;
+        _allowClose = true;
+        Shutdown();
+    }
+
+    private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        if (_allowClose || _systemShutdown || Volatile.Read(ref _shuttingDown) != 0) return;
+        args.Cancel = true;
+        if (_closingPromptActive) return;
+        _closingPromptActive = true;
+        _ = HandleCloseRequestAsync();
+    }
+
+    private async Task HandleCloseRequestAsync()
+    {
+        try
+        {
+            bool hasWork = _submitting || await HasRunningOrQueuedWorkAsync();
+            if (!hasWork)
+            {
+                try
+                {
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    if (await _client.StopIdleWorker(timeout.Token))
+                    {
+                        _stopWorkerOnExit = true;
+                        _workerAlreadyHandled = true;
+                        CloseWindowNow();
+                        return;
+                    }
+                    hasWork = true;
+                }
+                catch (Exception exception)
+                {
+                    System.Diagnostics.Debug.WriteLine(exception);
+                    _stopWorkerOnExit = true;
+                    _workerAlreadyHandled = true;
+                    CloseWindowNow();
+                    return;
+                }
+            }
+
+            if (Volatile.Read(ref _shuttingDown) != 0) return;
+
+            const string stopWorkAndExit = "Stop work and exit";
+            const string keepRunningAndExit = "Keep running in background";
+            string? choice = await DisplayActionSheetAsync(
+                "Defragmentation work is currently running. Do you want to stop it?",
+                "Cancel", null, stopWorkAndExit, keepRunningAndExit);
+
+            if (Volatile.Read(ref _shuttingDown) != 0) return;
+
+            if (choice == stopWorkAndExit)
+            {
+                FooterStatus.Text = "Stopping active work and shutting down workers…";
+                try
+                {
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                    await _client.ShutdownWorker(timeout.Token);
+                }
+                catch (Exception exception)
+                {
+                    System.Diagnostics.Debug.WriteLine(exception);
+                }
+                _stopWorkerOnExit = true;
+                _workerAlreadyHandled = true;
+                CloseWindowNow();
+            }
+            else if (choice == keepRunningAndExit)
+            {
+                _stopWorkerOnExit = false;
+                _workerAlreadyHandled = true;
+                CloseWindowNow();
+            }
+        }
+        finally
+        {
+            _closingPromptActive = false;
+        }
+    }
+
+    private async Task<bool> HasRunningOrQueuedWorkAsync()
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            var active = await _client.GetActiveJobSummaries(timeout.Token);
+            return active.Length > 0;
+        }
+        catch (Exception exception)
+        {
+            System.Diagnostics.Debug.WriteLine(exception);
+            return _volumeSessions.Values.Any(HasActiveJob);
+        }
+    }
+
+    private void CloseWindowNow()
+    {
+        _allowClose = true;
+        if (_winUiWindow != null) _winUiWindow.Close();
+        else if (Window != null) Application.Current?.CloseWindow(Window);
+    }
 
     internal void Shutdown()
     {
         if (Interlocked.Exchange(ref _shuttingDown, 1) != 0) return;
         _timer.Stop();
         _scheduler.Dispose();
+        DetachWindowHooks();
+        _winUiWindow = null;
         _mapInput?.Dispose(); _mapInput = null;
         _overviewInput?.Dispose(); _overviewInput = null;
         _map.Dispose();
         _overview.Dispose();
         SaveDesktopSettings();
-        try
+        if (_systemShutdown)
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            Task.Run(() => _client.ShutdownWorker(timeout.Token)).GetAwaiter().GetResult();
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                Task.Run(() => _client.ShutdownWorker(timeout.Token)).GetAwaiter().GetResult();
+            }
+            catch (Exception exception)
+            {
+                System.Diagnostics.Debug.WriteLine(exception);
+            }
+            return;
         }
-        catch (Exception exception)
+        if (!_workerAlreadyHandled && _stopWorkerOnExit)
         {
-            System.Diagnostics.Debug.WriteLine(exception);
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                Task.Run(() => _client.StopIdleWorker(timeout.Token)).GetAwaiter().GetResult();
+            }
+            catch (Exception exception)
+            {
+                System.Diagnostics.Debug.WriteLine(exception);
+            }
         }
-        if (_updateOnExit is not { } prepared) return;
+        if (!_stopWorkerOnExit || _updateOnExit is not { } prepared) return;
         try
         {
             ReleaseUpdater.LaunchPreparedUpdate(prepared, "Tedd.Defrag.Desktop.exe", [], restartAfterUpdate: false);
@@ -495,7 +660,7 @@ public partial class MainPage : ContentPage
             RenderPhase(null, PlanningStatus, PlanningProgress, PlanningRate, PlanningWorkers, PlanningRequests);
             RenderPhase(null, ExecutionStatus, ExecutionProgress, ExecutionRate, ExecutionWorkers, ExecutionRequests, ExecutionBytes);
             DiagnosticsBusy.IsRunning = true; DiagnosticsOverlay.IsVisible = true;
-            ResetMapView(); FooterStatus.Text = "●  Job submitted · closing the application stops it"; await Poll();
+            ResetMapView(); FooterStatus.Text = "●  Job submitted · worker active"; await Poll();
         }
         catch (Exception e) { await DisplayAlertAsync("Job could not start", e.Message, "Close"); FooterStatus.Text = e.Message; }
         finally { _submitting = false; UpdateVolumeActions(); }

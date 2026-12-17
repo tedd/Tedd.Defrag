@@ -30,44 +30,76 @@ internal static class Program
         if (args.Length is 2 or 4 && args[0] == "--execute" && Guid.TryParse(args[1], out var id))
         {
             using var owner = args.Length == 4 && args[2] == "--owner" ? Process.GetProcessById(int.Parse(args[3], CultureInfo.InvariantCulture)) : null;
+            using var shutdown = new CancellationTokenSource();
+            using var completed = new ManualResetEventSlim(false);
+            string? shutdownReason = null;
+            using var shutdownHook = WindowsShutdown.RegisterConsoleShutdown(reason =>
+            {
+                Volatile.Write(ref shutdownReason, reason);
+                shutdown.Cancel();
+            }, completed);
+            Console.CancelKeyPress += (_, e) =>
+            {
+                e.Cancel = true;
+                Volatile.Write(ref shutdownReason, "Cancelled because the worker was stopped.");
+                shutdown.Cancel();
+            };
             using var memoryStop = new CancellationTokenSource();
             var memoryServer = Task.Run(() => JobMemoryServer.Listen(store, id, memoryStop.Token));
-            var request = store.ReadRequest(id);
             try
             {
-                request.Validate();
-                using var limits = new WorkerLimits(request.Resources);
-                StoragePrivileges.Enable();
-                var topology = VolumeDiscovery.Get(request.Volume);
-                var settings = store.Settings;
-                string[] resources = topology.Resources;
-                if (settings.ManualResourceGroups.TryGetValue(request.Volume, out var manual)) resources = [.. resources, .. manual.Select(s => "manual:" + s)];
-                var waiting = Stopwatch.StartNew();
-                using var lease = new StorageLease(topology.Id, resources, settings.AllowParallelOnSharedStorage, CancellationToken.None,
-                    () => store.ReadControl(id) == "cancel" || (request.MaxMinutes > 0 && waiting.Elapsed.TotalMinutes >= request.MaxMinutes));
-                new JobExecutor(store).Run(request, CancellationToken.None);
+                var request = store.ReadRequest(id);
+                try
+                {
+                    request.Validate();
+                    using var limits = new WorkerLimits(request.Resources);
+                    StoragePrivileges.Enable();
+                    var topology = VolumeDiscovery.Get(request.Volume);
+                    var settings = store.Settings;
+                    string[] resources = topology.Resources;
+                    if (settings.ManualResourceGroups.TryGetValue(request.Volume, out var manual)) resources = [.. resources, .. manual.Select(s => "manual:" + s)];
+                    var waiting = Stopwatch.StartNew();
+                    using var lease = new StorageLease(topology.Id, resources, settings.AllowParallelOnSharedStorage, shutdown.Token,
+                        () => store.ReadControl(id) == "cancel" || (request.MaxMinutes > 0 && waiting.Elapsed.TotalMinutes >= request.MaxMinutes));
+                    new JobExecutor(store).Run(request, shutdown.Token);
+                    if (Volatile.Read(ref shutdownReason) is { } reason && store.ReadSnapshot(id) is { State: JobState.Cancelled } cancelled)
+                        store.Save(cancelled with { Message = reason, UpdatedAt = DateTimeOffset.UtcNow });
+                }
+                catch (Exception e)
+                {
+                    File.WriteAllText(Path.Combine(store.JobDirectory(id), "worker-error.txt"), e.ToString());
+                    string message = e is OperationCanceledException && Volatile.Read(ref shutdownReason) is { } reason ? reason : e.Message;
+                    store.Save(new(id, request.Volume, request.Operation, e is OperationCanceledException ? JobState.Cancelled : JobState.Failed, message, 0, 0, 0, 0, 0, DateTimeOffset.UtcNow));
+                }
+                int exitCode = store.ReadSnapshot(id)?.State == JobState.Failed ? 1 : 0;
+                // Keep bounded completed results queryable without holding volume handles or resource leases.
+                DateTime expires = DateTime.UtcNow.AddMinutes(10);
+                while (!shutdown.IsCancellationRequested && owner is { HasExited: false } && DateTime.UtcNow < expires)
+                {
+                    try { await Task.Delay(500, shutdown.Token); }
+                    catch (OperationCanceledException) { break; }
+                }
+                memoryStop.Cancel(); await memoryServer;
+                return exitCode;
             }
-            catch (Exception e)
-            {
-                File.WriteAllText(Path.Combine(store.JobDirectory(id), "worker-error.txt"), e.ToString());
-                store.Save(new(id, request.Volume, request.Operation, e is OperationCanceledException ? JobState.Cancelled : JobState.Failed, e.Message, 0, 0, 0, 0, 0, DateTimeOffset.UtcNow));
-            }
-            int exitCode = store.ReadSnapshot(id)?.State == JobState.Failed ? 1 : 0;
-            // Keep bounded completed results queryable without holding volume handles or resource leases.
-            DateTime expires = DateTime.UtcNow.AddMinutes(10);
-            while (owner is { HasExited: false } && DateTime.UtcNow < expires) await Task.Delay(500);
-            memoryStop.Cancel(); await memoryServer;
-            return exitCode;
+            finally { completed.Set(); }
         }
         if (args is not ["--broker"]) { Console.WriteLine("Tedd.Defrag.Worker --broker | --execute <job-id> | --probe <volume>"); return 2; }
         using var mutex = new Mutex(true, "Local\\" + BrokerProtocol.PipeName, out bool owns);
         if (!owns) return 0;
         using var cancellation = new CancellationTokenSource();
-        Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancellation.Cancel(); };
+        using var brokerCompleted = new ManualResetEventSlim(false);
         var broker = new Broker(store, cancellation.Cancel);
-        var server = broker.Listen(cancellation.Token);
-        await broker.Pump(cancellation.Token);
-        await server; return 0;
+        using var brokerShutdownHook = WindowsShutdown.RegisterConsoleShutdown(reason => broker.RequestShutdown(reason), brokerCompleted);
+        Console.CancelKeyPress += (_, e) => { e.Cancel = true; broker.RequestShutdown("Cancelled because the worker was stopped."); };
+        try
+        {
+            var server = broker.Listen(cancellation.Token);
+            await broker.Pump(cancellation.Token);
+            await server;
+            return 0;
+        }
+        finally { brokerCompleted.Set(); }
     }
 }
 
@@ -172,7 +204,7 @@ internal sealed class Broker
                 if (_stopping) return new(true);
                 ClearCached();
                 _stopping = true;
-                _ = Task.Run(async () => { await Task.Delay(500); _requestStop(); }); return new(true);
+                _ = Task.Run(async () => { await Task.Delay(100); _requestStop(); }); return new(true);
             case "shutdown":
                 if (_stopping) return new(true);
                 BeginShutdown(); return new(true);
@@ -261,7 +293,16 @@ internal sealed class Broker
         _resources.Remove(job.Id);
     }
 
-    private void BeginShutdown()
+    public void RequestShutdown(string reason)
+    {
+        lock (_sync)
+        {
+            if (_stopping) return;
+            BeginShutdown(reason);
+        }
+    }
+
+    private void BeginShutdown(string reason = "Cancelled because the application closed.")
     {
         _stopping = true;
         ClearCached();
@@ -270,7 +311,7 @@ internal sealed class Broker
             var snapshot = _store.ReadSnapshot(job.Id);
             if (snapshot is { IsTerminal: false })
             {
-                try { _store.Save(snapshot with { State = JobState.Cancelled, Message = "Cancelled because the application closed.", UpdatedAt = DateTimeOffset.UtcNow }); }
+                try { _store.Save(snapshot with { State = JobState.Cancelled, Message = reason, UpdatedAt = DateTimeOffset.UtcNow }); }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
             }
             _arbiter.Release(job.Id);
@@ -282,13 +323,18 @@ internal sealed class Broker
             try { _store.Control(id, "cancel"); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
-        _ = Task.Run(() => StopActiveJobs(active));
+        _ = Task.Run(() => StopActiveJobs(active, reason));
     }
 
-    private async Task StopActiveJobs(KeyValuePair<Guid, Process>[] active)
+    private async Task StopActiveJobs(KeyValuePair<Guid, Process>[] active, string reason)
     {
         try
         {
+            if (active.Length == 0)
+            {
+                await Task.Delay(50);
+                return;
+            }
             DateTime deadline = DateTime.UtcNow.AddSeconds(2);
             while (active.Any(item => !HasExited(item.Value)) && DateTime.UtcNow < deadline)
                 await Task.Delay(100);
@@ -307,7 +353,7 @@ internal sealed class Broker
                     var snapshot = _store.ReadSnapshot(id);
                     if (snapshot is { IsTerminal: false })
                     {
-                        try { _store.Save(snapshot with { State = JobState.Cancelled, Message = "Cancelled because the application closed.", UpdatedAt = DateTimeOffset.UtcNow }); }
+                        try { _store.Save(snapshot with { State = JobState.Cancelled, Message = reason, UpdatedAt = DateTimeOffset.UtcNow }); }
                         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
                     }
                     process.Dispose();

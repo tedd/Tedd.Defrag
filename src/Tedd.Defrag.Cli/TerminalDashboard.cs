@@ -22,6 +22,7 @@ internal sealed class TerminalDashboard : UIElement
     private TuiApp? _app;
     private readonly CancellationTokenSource _stop = new();
     private int _busy;
+    private int _systemShutdown;
     private static readonly TuiColor BackgroundColor = new(10, 17, 27), Muted = new(123, 144, 163), Accent = new(75, 217, 208), White = new(228, 239, 245);
     private TerminalDashboard(VolumeInfo volume) { _volume = volume.Root; _volumeInfo = volume; Focusable = true; }
     public static void Run(string volume)
@@ -31,8 +32,30 @@ internal sealed class TerminalDashboard : UIElement
         var dashboard = new TerminalDashboard(info);
         var window = new TuiWindow { Content = dashboard };
         var app = new TuiApp(window, new WindowsTerminalPlatform()); dashboard._app = app;
+        using var completed = new ManualResetEventSlim(false);
+        using var shutdownHook = WindowsShutdown.RegisterConsoleShutdown(_ =>
+        {
+            Volatile.Write(ref dashboard._systemShutdown, 1);
+            dashboard._stop.Cancel();
+            app.Stop();
+        }, completed);
         _ = dashboard.Poll();
-        try { app.Run(); } finally { dashboard._stop.Cancel(); }
+        try { app.Run(); }
+        finally
+        {
+            dashboard._stop.Cancel();
+            try
+            {
+                bool systemShutdown = Volatile.Read(ref dashboard._systemShutdown) != 0;
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(systemShutdown ? 3 : 2));
+                if (systemShutdown)
+                    dashboard._client.ShutdownWorker(timeout.Token).GetAwaiter().GetResult();
+                else
+                    dashboard._client.StopIdleWorker(timeout.Token).GetAwaiter().GetResult();
+            }
+            catch { }
+            completed.Set();
+        }
     }
     protected override Size MeasureOverride(Size availableSize) => availableSize;
     public override void OnKeyDown(KeyEventArgs e)

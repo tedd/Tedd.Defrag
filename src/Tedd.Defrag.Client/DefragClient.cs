@@ -84,6 +84,31 @@ public sealed class DefragClient
         return active.ToArray();
     }
 
+    public async Task<JobSnapshot[]> GetActiveJobSummaries(CancellationToken token = default)
+    {
+        try
+        {
+            await _connect(new("ping"), token);
+            var summaries = (await _connect(new("list"), token)).Jobs ?? [];
+            return summaries.Where(snapshot => !snapshot.IsTerminal).ToArray();
+        }
+        catch (TimeoutException) { return []; }
+    }
+
+    public async Task<bool> StopIdleWorker(CancellationToken token = default)
+    {
+        try { await _connect(new("stop"), token); }
+        catch (TimeoutException) { return true; }
+        catch (InvalidOperationException) { return false; }
+        for (int i = 0; i < 100; i++)
+        {
+            await _delay(100, token);
+            try { await _connect(new("ping"), token); }
+            catch (TimeoutException) { return true; }
+        }
+        throw new TimeoutException("Worker did not stop after the application requested an idle shutdown.");
+    }
+
     public async Task ShutdownWorker(CancellationToken token = default)
     {
         try { await _connect(new("shutdown"), token); }
