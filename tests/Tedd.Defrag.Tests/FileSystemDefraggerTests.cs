@@ -10,7 +10,7 @@ namespace Tedd.Defrag.Tests;
 public sealed class FileSystemDefraggerTests
 {
     [Fact]
-    public void RegistryResolvesNtfsAndFatDefraggersAndLeavesRefsUnregistered()
+    public void RegistryResolvesNtfsFatAndRefsDefraggers()
     {
         var ntfs = FileSystemCapabilities.Get("NTFS");
         var fat = FileSystemCapabilities.Get("FAT32");
@@ -28,11 +28,32 @@ public sealed class FileSystemDefraggerTests
         Assert.True(fat.SupportsDirtyCheck);
         Assert.True(fat.RequiresMoveVerification);
 
-        Assert.Null(FileSystemDefragger.Find(refs));
-        Assert.Throws<NotSupportedException>(() => FileSystemDefragger.Get(refs));
+        Assert.IsType<RefsDefragger>(FileSystemDefragger.Find(refs));
+        Assert.IsType<RefsDefragger>(FileSystemDefragger.Get(refs));
         Assert.False(refs.SupportsCompression);
-        Assert.False(refs.SupportsDirtyCheck);
-        Assert.False(refs.RequiresMoveVerification);
+        Assert.True(refs.SupportsDirtyCheck);
+        Assert.True(refs.RequiresMoveVerification);
+    }
+
+    [Fact]
+    public void RefsDefraggerSupportsOnlyRefsCustomDefragOperations()
+    {
+        IFileSystemDefragger defragger = new RefsDefragger();
+        var ntfs = FileSystemCapabilities.Get("NTFS");
+        var fat = FileSystemCapabilities.Get("FAT32");
+        var refs = FileSystemCapabilities.Get("ReFS");
+
+        foreach (var operation in Enum.GetValues<Operation>())
+        {
+            bool expectedRefs = operation is not (Operation.Analyze or Operation.ZeroFreeSpace)
+                && !FileSystemCapabilities.IsWindowsMaintenance(operation)
+                && refs.Supports(operation);
+            Assert.Equal(expectedRefs, defragger.Supports(refs, operation));
+            Assert.False(defragger.Supports(ntfs, operation));
+            Assert.False(defragger.Supports(fat, operation));
+        }
+
+        Assert.False(defragger.Supports(refs, (Operation)999));
     }
 
     [Fact]

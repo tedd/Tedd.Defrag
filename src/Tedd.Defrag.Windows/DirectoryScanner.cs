@@ -75,12 +75,33 @@ internal sealed class DirectoryScanner
                     if ((attributes & (uint)(FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
                     { skipped++; continue; }
                     // GET_RETRIEVAL_POINTERS supports FAT and ReFS without raw parsing.
-                    Extent[] extents = FileSystemQueries.NormalizeExtents(FileSystemQueries.RetrievalPointers(file, token, checkpoint), totalClusters);
-                    var flags = fileSystem.SupportsCustomRelocation ? StreamFlags.None : StreamFlags.AnalysisOnly;
+                    // On ReFS, query refcounts so shared/block-cloned extents are excluded from relocation.
+                    Extent[] extents;
+                    bool hasSharedExtents = false;
+                    bool refCountUnavailable = false;
+                    if (FileSystemCapabilities.IsRefs(volume.FileSystem))
+                    {
+                        try
+                        {
+                            ExtentRefCount[] refExtents = FileSystemQueries.RetrievalPointersWithRefCount(file, token, checkpoint);
+                            hasSharedExtents = refExtents.Any(e => e.IsShared);
+                            extents = FileSystemQueries.NormalizeExtents(refExtents.Select(e => e.ToExtent()).ToArray(), totalClusters);
+                        }
+                        catch (Win32Exception e) when (e.NativeErrorCode is 1 or 50)
+                        {
+                            refCountUnavailable = true;
+                            extents = FileSystemQueries.NormalizeExtents(FileSystemQueries.RetrievalPointers(file, token, checkpoint), totalClusters);
+                        }
+                    }
+                    else
+                    {
+                        extents = FileSystemQueries.NormalizeExtents(FileSystemQueries.RetrievalPointers(file, token, checkpoint), totalClusters);
+                    }
+                    var flags = fileSystem.SupportsCustomRelocation && !refCountUnavailable ? StreamFlags.None : StreamFlags.AnalysisOnly;
                     if ((attributes & (uint)FileAttributes.Compressed) != 0) flags |= StreamFlags.Compressed;
                     if ((attributes & (uint)FileAttributes.Encrypted) != 0) flags |= StreamFlags.Encrypted;
                     if ((attributes & (uint)FileAttributes.SparseFile) != 0) flags |= StreamFlags.Sparse;
-                    if (rules.IsExcluded(entry.FullName)) flags |= StreamFlags.Excluded;
+                    if (hasSharedExtents || rules.IsExcluded(entry.FullName)) flags |= StreamFlags.Excluded;
                     if (extents.Any(e => e.IsSparse)) flags |= StreamFlags.Sparse;
                     observed = new(nextId++, entry.FullName, "", flags, ((FileInfo)entry).Length,
                         entry.CreationTimeUtc.Ticks, entry.LastWriteTimeUtc.Ticks, extents);

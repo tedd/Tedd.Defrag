@@ -45,10 +45,22 @@ public sealed class FileSystemSupportTests
         Assert.Equal(Operation.MinimumWrite, ntfs.DefaultOptimization);
         foreach (var operation in Enum.GetValues<Operation>()) Assert.True(ntfs.Supports(operation));
         var refs = Assert.IsType<RefsFileSystem>(FileSystemCapabilities.Get("rEfS"));
+        Assert.True(refs.UsesDirectoryScan);
+        Assert.True(refs.SupportsCustomRelocation);
+        Assert.True(refs.SupportsDirtyCheck);
+        Assert.True(refs.RequiresMoveVerification);
+        Assert.Equal(Operation.MinimumWrite, refs.DefaultDefrag);
+        Assert.Equal(Operation.MinimumWrite, refs.DefaultOptimization);
         foreach (var operation in Enum.GetValues<Operation>())
-            Assert.Equal(operation == Operation.Analyze || FileSystemCapabilities.IsWindowsMaintenance(operation), refs.Supports(operation));
+        {
+            bool expected = operation is not (Operation.OptimizeMft or Operation.DirectoryIndexes or Operation.ZeroFreeSpace);
+            Assert.Equal(expected, refs.Supports(operation));
+        }
         using var volume = JobVolume.Open(new() { Volume = @"V:\" }, Info("ReFS"));
         Assert.IsType<RefsJobVolume>(volume);
+        Assert.Throws<MovePreconditionException>(() => volume.ExecuteMove(
+            new(1, @"V:\data.bin", ":ads", StreamFlags.None, 4096, 0, 0, [new(0, 0, 1)]),
+            new(1, 0, 0, 0, 1, 1), new([], []), true));
         Assert.False(ntfs.Supports((Operation)999));
         Assert.False(refs.Supports((Operation)999));
         Assert.False(FileSystemCapabilities.Supports("FAT", (Operation)999));

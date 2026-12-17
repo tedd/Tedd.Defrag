@@ -22,6 +22,6 @@ public static class FileSystemCapabilities
         if (!support.Supports(operation)) throw new NotSupportedException(
             support.SupportsCustomRelocation
                 ? $"{operation} is unavailable on {fileSystem}; NTFS metadata optimization and unsupported maintenance operations require NTFS. Supported operations: {string.Join(", ", Enum.GetValues<Operation>().Where(support.Supports))}."
-                : $"{operation} is unavailable on {fileSystem}; custom placement and metadata optimization require NTFS or FAT. Supported operations: {string.Join(", ", Enum.GetValues<Operation>().Where(support.Supports))}. Windows determines maintenance availability for the volume.");
+                : $"{operation} is unavailable on {fileSystem}; custom placement and metadata optimization require NTFS, ReFS or FAT. Supported operations: {string.Join(", ", Enum.GetValues<Operation>().Where(support.Supports))}. Windows determines maintenance availability for the volume.");
     }
 }

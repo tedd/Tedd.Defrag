@@ -7,8 +7,17 @@ using Windows.Win32;
 
 namespace Tedd.Defrag.Windows;
 
+public readonly record struct ExtentRefCount(long Vcn, long Lcn, long Length, uint ReferenceCount)
+{
+    public bool IsSparse => Lcn < 0;
+    public bool IsShared => !IsSparse && ReferenceCount > 1;
+    public Extent ToExtent() => new(Vcn, Lcn, Length);
+}
+
 public static class FileSystemQueries
 {
+    public const uint FsctlGetRetrievalPointersAndRefCount = 0x000903D3u;
+
     public static uint Attributes(SafeFileHandle file)
     {
         if (!PInvoke.GetFileInformationByHandle(file, out var info)) throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -49,6 +58,46 @@ public static class FileSystemQueries
             if (extents.Count > 1000000) throw new IOException("Extent count exceeds the scan limit.");
         }
     }
+
+    public static ExtentRefCount[] RetrievalPointersWithRefCount(SafeFileHandle file, CancellationToken token = default, Action? checkpoint = null)
+    {
+        byte[] buffer = new byte[65536]; Span<byte> input = stackalloc byte[8]; long vcn = 0;
+        var extents = new List<ExtentRefCount>();
+        while (true)
+        {
+            token.ThrowIfCancellationRequested(); checkpoint?.Invoke();
+            BinaryPrimitives.WriteInt64LittleEndian(input, vcn);
+            int n = NativeIo.Control(file, FsctlGetRetrievalPointersAndRefCount, input, buffer, out int error);
+            if (error == 38) return extents.ToArray(); // Resident or empty.
+            if (error != 0 && error != 234) throw new Win32Exception(error);
+            vcn = ParseRetrievalPointersWithRefCountPage(buffer.AsSpan(0, n), vcn, extents);
+            if (error == 0) return extents.ToArray();
+            if (extents.Count > 1000000) throw new IOException("Extent count exceeds the scan limit.");
+        }
+    }
+
+    internal static long ParseRetrievalPointersWithRefCountPage(ReadOnlySpan<byte> page, long expectedVcn, List<ExtentRefCount> extents)
+    {
+        if (page.Length < 16) throw new IOException("Short retrieval-pointer refcount response.");
+        int count = BinaryPrimitives.ReadInt32LittleEndian(page);
+        long current = BinaryPrimitives.ReadInt64LittleEndian(page[8..]);
+        if (count == 0) return expectedVcn;
+        if (count < 0 || count > (page.Length - 16) / 24 || current > expectedVcn || current < 0)
+            throw new IOException("Invalid retrieval-pointer refcount response.");
+        for (int i = 0; i < count; i++)
+        {
+            int offset = 16 + i * 24;
+            long next = BinaryPrimitives.ReadInt64LittleEndian(page[offset..]);
+            long lcn = BinaryPrimitives.ReadInt64LittleEndian(page[(offset + 8)..]);
+            uint refCount = BinaryPrimitives.ReadUInt32LittleEndian(page[(offset + 16)..]);
+            if (next <= current || lcn < -1) throw new IOException("Invalid retrieval extent.");
+            extents.Add(new(current, lcn, next - current, refCount));
+            current = next;
+        }
+        if (current <= expectedVcn) throw new IOException("Retrieval-pointer refcount query did not advance.");
+        return current;
+    }
+
     internal static Extent[] NormalizeExtents(Extent[] extents, long totalClusters)
     {
         var result = new List<Extent>();

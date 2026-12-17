@@ -275,10 +275,9 @@ internal static class Program
         Size, Created, Modified, Extension, DirectoryLocality, PrepareShrink,
         OptimizeMft, DirectoryIndexes, Automatic, ReTrim, SlabConsolidate, WindowsDefrag
 
-        ReFS: analyze, trim, WindowsDefrag, Automatic and SlabConsolidate.
-        FAT12/16/32: analyze, trim, WindowsDefrag and Automatic. exFAT is not supported.
-        On ReFS/FAT, defrag defaults to whole-volume WindowsDefrag; optimize defaults to Automatic.
-        Windows decides maintenance availability. Custom placement/file filters require NTFS.
+        ReFS: analyze, file relocation policies (excluding shared/block-cloned extents), trim, WindowsDefrag, Automatic and SlabConsolidate.
+        FAT12/16/32: analyze, file relocation policies, trim, WindowsDefrag and Automatic. exFAT is not supported.
+        NTFS-only operations: OptimizeMft, DirectoryIndexes, ZeroFreeSpace, compression. Windows decides maintenance availability.
 
         jobs list|pause|resume|cancel|watch [id] [--json]
         settings --parallel 2 [--shared|--no-shared] [--per-device 2]
