@@ -83,12 +83,12 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
             MoveScheduler.Run(plan.Moves, depth, move =>
             {
                 context.Checkpoint();
-                var file = layout.Files[move.FileIndex];
+                ref readonly FileEntry file = ref layout.Table[move.FileIndex];
                 if (session.BlockedFiles.Contains(file.FileId)) return false;
                 context.Pace(move.Clusters * layout.Volume.BytesPerCluster);
                 context.Checkpoint();
                 MapAggregator.Activity(context.Map, layout.TotalClusters, move.SourceLcn, move.Clusters, false);
-                context.ReportProgress(message: file.Path);
+                context.ReportProgress(message: layout.Table.FormatPath(move.FileIndex));
                 context.Journal("intent", move);
                 attemptedMoves++;
                 context.RecordMoveAttempt();
@@ -96,11 +96,11 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
             }, move =>
             {
                 moveActivity.Enter();
-                try { volume.ExecuteMove(layout.Files[move.FileIndex], move, rules, verifyMoves); }
+                try { volume.ExecuteMove(layout.Table.MaterializeFileLayout(move.FileIndex), move, rules, verifyMoves); }
                 finally { moveActivity.Exit(); }
             }, (move, error) =>
             {
-                var file = layout.Files[move.FileIndex];
+                ref readonly FileEntry file = ref layout.Table[move.FileIndex];
                 try
                 {
                     if (error != null) ExceptionDispatchInfo.Capture(error).Throw();
@@ -114,9 +114,9 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
                     failedMoves++;
                     context.RecordMoveFailed();
                     session.BlockFile(file.FileId);
-                    layout.Files[move.FileIndex] = file with { Flags = file.Flags | StreamFlags.Excluded };
+                    layout.Table.SetFlags(move.FileIndex, file.Flags | StreamFlags.Excluded);
                     context.Journal(notSubmitted ? "preflight-rejected" : "reconcile-required", move, e.Message);
-                    context.AddWarning($"{file.Path}: {e.Message}", 50);
+                    context.AddWarning($"{layout.Table.FormatPath(move.FileIndex)}: {e.Message}", 50);
                     return;
                 }
                 session.MoveVerified(move);
@@ -169,40 +169,58 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
         if (placementGoals != null && volume.FileSystem.UsesDirectoryScan)
         {
             pathPlacementGoals = new Dictionary<(string Path, string StreamName), ClusterRange>(placementGoals.Count);
-            foreach (var file in layout.Files)
+            var preTable = layout.Table;
+            for (int i = 0; i < preTable.Count; i++)
             {
-                if (placementGoals.TryGetValue((file.FileId, file.StreamName), out var goal))
-                    pathPlacementGoals[(file.Path.ToUpperInvariant(), file.StreamName)] = goal;
+                string stream = preTable.FormatStreamName(i);
+                if (placementGoals.TryGetValue((preTable[i].FileId, stream), out var goal))
+                    pathPlacementGoals[(preTable.FormatPath(i).ToUpperInvariant(), stream)] = goal;
             }
         }
         session.ResetPhysicalPlan();
         layout = context.Rescan(token);
 
-        bool remainingFragmentation = request.Operation is not (Operation.Pack or Operation.PrepareShrink) && layout.Files.Any(f => f.Fragmented && f.Movable && rules.IsSelected(f.Path) && !rules.IsExcluded(f.Path)
-            && f.Size >= request.MinimumFileBytes && (request.MaximumFileBytes == 0 || f.Size <= request.MaximumFileBytes)
-            && (request.Operation == Operation.OptimizeMft ? (f.FileId & 0xFFFFFFFFFFFF) == 0 : (f.Flags & StreamFlags.Metadata) == 0)
-            && (request.Operation == Operation.DirectoryIndexes ? (f.Flags & StreamFlags.Directory) != 0 : (f.Flags & StreamFlags.Directory) == 0 || request.Operation == Operation.DirectoryLocality)
-            && (request.Operation is not (Operation.MinimumWrite or Operation.FilesOnly) || f.Extents.Length >= request.MinimumFragments));
+        var postTable = layout.Table;
+        bool remainingFragmentation = false;
+        if (request.Operation is not (Operation.Pack or Operation.PrepareShrink))
+        {
+            for (int i = 0; i < postTable.Count; i++)
+            {
+                ref readonly FileEntry f = ref postTable[i];
+                if (f.Fragmented && f.Movable && rules.IsSelected(postTable, i) && !rules.IsExcluded(postTable, i)
+                    && f.Size >= request.MinimumFileBytes && (request.MaximumFileBytes == 0 || f.Size <= request.MaximumFileBytes)
+                    && (request.Operation == Operation.OptimizeMft ? (f.FileId & 0xFFFFFFFFFFFF) == 0 : (f.Flags & StreamFlags.Metadata) == 0)
+                    && (request.Operation == Operation.DirectoryIndexes ? (f.Flags & StreamFlags.Directory) != 0 : (f.Flags & StreamFlags.Directory) == 0 || request.Operation == Operation.DirectoryLocality)
+                    && (request.Operation is not (Operation.MinimumWrite or Operation.FilesOnly) || f.Extents.Count >= request.MinimumFragments))
+                {
+                    remainingFragmentation = true;
+                    break;
+                }
+            }
+        }
         bool budgetReached = request.MaxMoveBytes > 0 && request.MaxMoveBytes - moved < layout.Volume.BytesPerCluster;
         int unmetPlacements;
         if (pathPlacementGoals != null)
         {
-            foreach (var file in layout.Files)
+            for (int i = 0; i < postTable.Count; i++)
             {
-                var key = (file.Path.ToUpperInvariant(), file.StreamName);
+                var key = (postTable.FormatPath(i).ToUpperInvariant(), postTable.FormatStreamName(i));
                 if (!pathPlacementGoals.TryGetValue(key, out var goal)) continue;
-                if (file.Extents.Length == 1 && file.Extents[0] == new Extent(0, goal.Start, goal.Length))
+                ReadOnlySpan<Extent> extents = postTable.GetExtents(i);
+                if (extents.Length == 1 && extents[0] == new Extent(0, goal.Start, goal.Length))
                     pathPlacementGoals.Remove(key);
             }
             unmetPlacements = pathPlacementGoals.Count;
         }
         else if (placementGoals != null)
         {
-            foreach (var file in layout.Files)
+            for (int i = 0; i < postTable.Count; i++)
             {
-                if (!placementGoals.TryGetValue((file.FileId, file.StreamName), out var goal)) continue;
-                if (file.Extents.Length == 1 && file.Extents[0] == new Extent(0, goal.Start, goal.Length))
-                    placementGoals.Remove((file.FileId, file.StreamName));
+                string stream = postTable.FormatStreamName(i);
+                if (!placementGoals.TryGetValue((postTable[i].FileId, stream), out var goal)) continue;
+                ReadOnlySpan<Extent> extents = postTable.GetExtents(i);
+                if (extents.Length == 1 && extents[0] == new Extent(0, goal.Start, goal.Length))
+                    placementGoals.Remove((postTable[i].FileId, stream));
             }
             unmetPlacements = placementGoals.Count;
         }

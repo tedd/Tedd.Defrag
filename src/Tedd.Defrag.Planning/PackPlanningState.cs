@@ -11,7 +11,7 @@ namespace Tedd.Defrag.Planning;
 /// </summary>
 internal sealed class PackPlanningState
 {
-    private readonly FileLayout[] files;
+    private readonly FileTable files;
     private readonly PackSource[] sources;
     private readonly ClusterRange[] destinations;
     private int sourceIndex;
@@ -19,7 +19,7 @@ internal sealed class PackPlanningState
     private int destinationIndex;
     private long destinationOffset;
 
-    private PackPlanningState(FileLayout[] files, PackSource[] sources, ClusterRange[] destinations,
+    private PackPlanningState(FileTable files, PackSource[] sources, ClusterRange[] destinations,
         int filesConsidered, int filesBlocked)
     {
         this.files = files;
@@ -39,43 +39,43 @@ internal sealed class PackPlanningState
         IReadOnlySet<ulong>? blockedFiles, ClusterRange[] destinations, Action<int>? indexProgress, Action<long, long>? sortProgress,
         Action checkpoint, CancellationToken cancellationToken)
     {
-        var files = layout.Files;
+        var files = layout.Table;
         long firstDestination = destinations.Length == 0 ? long.MaxValue : destinations[0].Start;
-        byte[] eligible = ArrayPool<byte>.Shared.Rent(Math.Max(1, files.Length));
+        byte[] eligible = ArrayPool<byte>.Shared.Rent(Math.Max(1, files.Count));
         int sourceCount = 0, considered = 0, blocked = 0;
         try
         {
-            for (int index = 0; index < files.Length; index++)
+            for (int index = 0; index < files.Count; index++)
             {
                 if ((index & 4095) == 0)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     checkpoint(); indexProgress?.Invoke(index);
                 }
-                var file = files[index];
-                bool candidate = rules.IsSelected(file.Path)
+                ref readonly FileEntry file = ref files[index];
+                bool candidate = rules.IsSelected(files, index)
                     && (file.Flags & (StreamFlags.Metadata | StreamFlags.Directory)) == 0
                     && file.Size >= request.MinimumFileBytes
                     && (request.MaximumFileBytes == 0 || file.Size <= request.MaximumFileBytes);
                 if (!candidate) { eligible[index] = 0; continue; }
                 considered++;
-                if (!file.Movable || rules.IsExcluded(file.Path) || blockedFiles?.Contains(file.FileId) == true)
+                if (!file.Movable || rules.IsExcluded(files, index) || blockedFiles?.Contains(file.FileId) == true)
                 {
                     eligible[index] = 0; blocked++; continue;
                 }
                 eligible[index] = 1;
-                foreach (var extent in file.Extents)
+                foreach (var extent in files.GetExtents(index))
                     if (!extent.IsSparse && extent.Lcn > firstDestination) sourceCount = checked(sourceCount + 1);
             }
-            indexProgress?.Invoke(files.Length);
+            indexProgress?.Invoke(files.Count);
 
             var sources = GC.AllocateUninitializedArray<PackSource>(sourceCount);
             int position = 0;
             ulong maxLcn = 0;
-            for (int index = 0; index < files.Length; index++)
+            for (int index = 0; index < files.Count; index++)
             {
                 if (eligible[index] == 0) continue;
-                foreach (var extent in files[index].Extents)
+                foreach (var extent in files.GetExtents(index))
                 {
                     if (extent.IsSparse || extent.Lcn <= firstDestination) continue;
                     ulong lcn = (ulong)extent.Lcn;
@@ -111,7 +111,7 @@ internal sealed class PackPlanningState
 
             long sourceLcn = source.Lcn + sourceRemaining - count;
             long sourceVcn = source.Vcn + sourceRemaining - count;
-            var file = files[source.FileIndex];
+            ref readonly FileEntry file = ref files[source.FileIndex];
             moves.Add(new(file.FileId, source.FileIndex, sourceVcn, sourceLcn, target, count));
             planned += count;
             maximumClusters -= count;

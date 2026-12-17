@@ -74,7 +74,7 @@ public class CorrectnessTests
         var layout = Layout(bitmap, [file]);
         var plan = new LayoutPlanner().Plan(layout, Request(Operation.MinimumWrite));
         var move = Assert.Single(plan.Moves); Assert.Equal(4, move.Clusters); Assert.Equal(110, move.DestinationLcn);
-        LayoutMutation.Apply(layout, move); Assert.Single(layout.Files[0].Extents); Assert.Equal(104, BitmapOperations.CountAllocated(layout.Bitmap));
+        LayoutMutation.Apply(layout, move); Assert.Equal(1, layout.Table.GetExtents(0).Length); Assert.Equal(104, BitmapOperations.CountAllocated(layout.Bitmap));
     }
     [Fact]
     public void UnlimitedDefaultsAndUncappedResourcesAreValid()
@@ -109,26 +109,32 @@ public class CorrectnessTests
     {
         for (int seed = 1; seed <= 8; seed++)
         {
-            var layout = SyntheticVolume.Create(seed); var original = layout.Files.ToArray(); long before = BitmapOperations.CountAllocated(layout.Bitmap);
+            var layout = SyntheticVolume.Create(seed);
+            var originalLengths = new long[layout.Table.Count];
+            for (int i = 0; i < layout.Table.Count; i++) { long sum = 0; foreach (var e in layout.Table.GetExtents(i)) sum += e.Length; originalLengths[i] = sum; }
+            long before = BitmapOperations.CountAllocated(layout.Bitmap);
             var request = Request(operation) with { Exclusions = [new(@"V:\Projects")], MaxMoveBytes = 32 * 1024 * 1024, ShrinkBoundaryBytes = 512 * 1024 * 1024 };
             var plan = new LayoutPlanner().Plan(layout, request);
             Assert.True(plan.ClustersToMove * 4096 <= request.MaxMoveBytes); Assert.True(plan.Moves.Length <= 1024);
             foreach (var move in plan.Moves)
             {
-                Assert.False(layout.Files[move.FileIndex].Path.StartsWith(@"V:\Projects\")); Assert.True(move.Clusters > 0);
+                Assert.False(layout.Table.FormatPath(move.FileIndex).StartsWith(@"V:\Projects\")); Assert.True(move.Clusters > 0);
                 Assert.Equal(0, BitmapOperations.CountRange(layout.Bitmap, move.DestinationLcn, move.Clusters));
                 LayoutMutation.Apply(layout, move);
             }
             Assert.Equal(before, BitmapOperations.CountAllocated(layout.Bitmap));
-            for (int i = 0; i < original.Length; i++) Assert.Equal(original[i].Extents.Sum(e => e.Length), layout.Files[i].Extents.Sum(e => e.Length));
+            for (int i = 0; i < originalLengths.Length; i++) { long sum = 0; foreach (var e in layout.Table.GetExtents(i)) sum += e.Length; Assert.Equal(originalLengths[i], sum); }
         }
     }
     [Fact]
     public void SingleFileSelectionNeverMovesSupportingFiles()
     {
-        var layout = SyntheticVolume.Create(); string selected = layout.Files.First(f => f.Fragmented && f.Movable).Path;
+        var layout = SyntheticVolume.Create();
+        string selected = "";
+        for (int i = 0; i < layout.Table.Count; i++)
+            if (layout.Table[i].Fragmented && layout.Table[i].Movable) { selected = layout.Table.FormatPath(i); break; }
         var plan = new LayoutPlanner().Plan(layout, Request(Operation.MinimumWrite) with { SelectedPaths = [new(selected)] });
-        Assert.NotEmpty(plan.Moves); Assert.All(plan.Moves, m => Assert.Equal(selected, layout.Files[m.FileIndex].Path));
+        Assert.NotEmpty(plan.Moves); Assert.All(plan.Moves, m => Assert.Equal(selected, layout.Table.FormatPath(m.FileIndex)));
     }
     [Fact]
     public void PathRulesSupportRecursivePathsWildcardsAndRegularExpressions()

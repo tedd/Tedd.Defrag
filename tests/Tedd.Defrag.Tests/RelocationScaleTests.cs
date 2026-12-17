@@ -13,6 +13,7 @@ public sealed class RelocationScaleTests(ITestOutputHelper output)
 {
     [Theory]
     [InlineData(Operation.Alphabetical, 20_000, 1)]
+    [InlineData(Operation.PackAndDefrag, 20_000, 1)]
     public void OrderedLayoutOfManyFilesUsesWholeMovesAndBoundedBatches(Operation operation, int fileCount, int seed)
     {
         if (int.TryParse(Environment.GetEnvironmentVariable("DEFRAG_SCALE_FILES"), out int requested) && requested > 0) fileCount = requested;
@@ -86,12 +87,12 @@ public sealed class RelocationScaleTests(ITestOutputHelper output)
             {
                 sizeBuckets[Math.Min(5, (int)Math.Log2(move.Clusters))]++;
                 if (goals != null && goals.TryGetValue((move.FileId, ""), out var goal) && goal.Start + move.Vcn == move.DestinationLcn) finalMoves++;
-                var file = layout.Files[move.FileIndex];
+                ref readonly var file = ref layout.Table[move.FileIndex];
                 if (session.BlockedFiles.Contains(file.FileId)) continue;
                 if (denied.Contains(file.FileId))
                 {
                     session.MoveRejected(move); session.BlockFile(file.FileId); failed = true; failures++;
-                    layout.Files[move.FileIndex] = file with { Flags = file.Flags | StreamFlags.Excluded };
+                    layout.Table.SetFlags(move.FileIndex, file.Flags | StreamFlags.Excluded);
                     continue;
                 }
                 LayoutMutation.Apply(layout, move);
@@ -100,28 +101,44 @@ public sealed class RelocationScaleTests(ITestOutputHelper output)
             }
             if (failed) session.InvalidateAllocationPlan(operation);
         }
-        var ordered = files.Select((_, index) => index).OrderBy(index => layout.Files[index].Path, StringComparer.OrdinalIgnoreCase).ToArray();
+        var ordered = files.Select((_, index) => index).OrderBy(index => layout.Table.FormatPath(index), StringComparer.OrdinalIgnoreCase).ToArray();
         long previous = -1; int outOfOrder = 0;
+        int fragmentedCount = 0;
+        long packedEnd = 0;
+        for (int i = 0; i < layout.Table.Count; i++)
+        {
+            ref readonly var f = ref layout.Table[i];
+            if (f.Fragmented) fragmentedCount++;
+            if (f.Movable) foreach (var extent in layout.Table.GetExtents(i)) packedEnd = Math.Max(packedEnd, extent.End);
+        }
         foreach (int index in ordered)
         {
-            var file = layout.Files[index];
+            ref readonly var file = ref layout.Table[index];
             if (!file.Movable) continue;
-            long lcn = file.Extents[0].Lcn;
+            long lcn = layout.Table.GetExtents(index)[0].Lcn;
             if (lcn < previous) outOfOrder++;
             previous = lcn;
         }
         output.WriteLine($"{batches:N0} batches, {moves:N0} moves ({finalMoves:N0} into final placements), {movedClusters:N0} clusters moved of {allocated:N0} allocated, " +
             $"{movesPerFile.Count(count => count > 0):N0} files moved, {failures} failures, {lastBlocked:N0} constrained, {total.Elapsed.TotalSeconds:F1} s total, {planningMs / 1000.0:F1} s planning");
-        output.WriteLine($"{outOfOrder:N0} files out of name order, {layout.Files.Count(f => f.Fragmented):N0} fragmented; " +
+        output.WriteLine($"{outOfOrder:N0} files out of name order, {fragmentedCount:N0} fragmented; " +
             $"move sizes 1: {sizeBuckets[0]:N0}, 2-3: {sizeBuckets[1]:N0}, 4-7: {sizeBuckets[2]:N0}, 8-15: {sizeBuckets[3]:N0}, 16-31: {sizeBuckets[4]:N0}, 32+: {sizeBuckets[5]:N0}; " +
             $"files moved more than four times: {movesPerFile.Count(count => count > 4):N0}");
         // Only the denied files stay out of order. Clearing a goal range before filling it
         // costs displaced bytes, but every file arrives whole and in few moves, and a batch
         // is bounded by the free space rather than by one dependency at a time.
-        Assert.True(outOfOrder <= denied.Count, $"{outOfOrder} files out of order");
+        if (operation == Operation.PackAndDefrag)
+        {
+            // Packing leaves only holes that no later stream fits below the packed end.
+            long end = packedEnd;
+            long freeBelow = end - BitmapOperations.CountRange(layout.Bitmap, 0, end);
+            output.WriteLine($"packed end {end:N0} of {clusters:N0} clusters; {freeBelow:N0} free clusters below it");
+            Assert.True(freeBelow <= clusters / 50, $"{freeBelow} free clusters below the packed end {end}");
+        }
+        else Assert.True(outOfOrder <= denied.Count, $"{outOfOrder} files out of order");
         Assert.True(moves <= 4L * fileCount, $"{moves} moves for {fileCount} files");
         Assert.True(movedClusters <= 2 * allocated, $"{movedClusters} clusters moved for {allocated} allocated");
         Assert.True(batches <= 200, $"{batches} batches");
-        Assert.True(layout.Files.Count(f => f.Fragmented) <= denied.Count, "streams left fragmented");
+        Assert.True(fragmentedCount <= denied.Count, "streams left fragmented");
     }
 }

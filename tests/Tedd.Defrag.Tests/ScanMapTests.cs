@@ -45,7 +45,7 @@ public sealed class ScanMapTests
         for (long end = 511; end < layout.TotalClusters; end += 511)
             builder.Apply(new(layout.TotalClusters, layout.Bitmap, end));
         builder.Apply(new(layout.TotalClusters, layout.Bitmap, layout.TotalClusters));
-        foreach (var file in layout.Files) builder.Apply(new(layout.TotalClusters, File: file));
+        for (int i = 0; i < layout.Table.Count; i++) builder.Apply(new(layout.TotalClusters, File: layout.Table.MaterializeFileLayout(i)));
         var expected = new MapCell[count];
         MapAggregator.Build(layout, expected);
         Assert.Equal(expected, cells);
@@ -73,7 +73,7 @@ public sealed class ScanMapTests
                 Assert.Equal(layout.TotalClusters, first.TotalClusters);
                 Assert.Equal(layout.TotalClusters / 2, first.Map!.Sum(c => c.Unknown));
                 report(new(layout.TotalClusters, layout.Bitmap, layout.TotalClusters));
-                foreach (var file in layout.Files) report(new(layout.TotalClusters, File: file));
+                for (int i = 0; i < layout.Table.Count; i++) report(new(layout.TotalClusters, File: layout.Table.MaterializeFileLayout(i)));
                 if (cancel) throw new OperationCanceledException();
             });
             new JobExecutor(store, _ => volume, readCompressionInventory: (_, _, _) =>
@@ -120,7 +120,7 @@ public sealed class ScanMapTests
                 Assert.Equal(layout.TotalClusters / 2, snapshot.Map!.Sum(c => c.Unknown));
                 Assert.All(snapshot.Map!, c => Assert.Equal(0, c.Fragmented));
                 report(new(layout.TotalClusters, layout.Bitmap, layout.TotalClusters));
-                foreach (var file in layout.Files) report(new(layout.TotalClusters, File: file));
+                for (int i = 0; i < layout.Table.Count; i++) report(new(layout.TotalClusters, File: layout.Table.MaterializeFileLayout(i)));
             });
             new JobExecutor(store, _ => volume, runMaintenance: (_, _, _, _, _) => { },
                 readCompressionInventory: (_, _, _) => CompressionInventoryResult.Empty).Run(request, default);

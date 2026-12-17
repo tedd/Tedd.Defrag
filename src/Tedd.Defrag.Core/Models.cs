@@ -81,9 +81,18 @@ public sealed record FileLayout(ulong FileId, string Path, string StreamName, St
 public sealed record VolumeInfo(string Id, string Root, string Label, string FileSystem, long SizeBytes, long FreeBytes,
     int BytesPerCluster, bool? SeekPenalty, bool? TrimEnabled, string[] Resources, string TopologyConfidence);
 
-public sealed record VolumeLayout(VolumeInfo Volume, long TotalClusters, byte[] Bitmap, FileLayout[] Files,
+public sealed record VolumeLayout(VolumeInfo Volume, long TotalClusters, byte[] Bitmap, FileTable Table,
     DateTimeOffset ObservedAt, long RecordsScanned, long RecordsSkipped, bool Complete, string[] Warnings,
-    ClusterRange MftZone = default);
+    ClusterRange MftZone = default)
+{
+    public VolumeLayout(VolumeInfo volume, long totalClusters, byte[] bitmap, FileLayout[] files,
+        DateTimeOffset observedAt, long recordsScanned, long recordsSkipped, bool complete, string[] warnings,
+        ClusterRange mftZone = default)
+        : this(volume, totalClusters, bitmap, FileTable.FromFileLayouts(volume.Root, files),
+            observedAt, recordsScanned, recordsSkipped, complete, warnings, mftZone)
+    {
+    }
+}
 
 public sealed record ResourcePolicy
 {

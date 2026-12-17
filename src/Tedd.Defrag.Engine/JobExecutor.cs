@@ -12,29 +12,36 @@ namespace Tedd.Defrag.Engine;
 public sealed class JobExecutor
 {
     internal static (int Fragmented, FileSummary[] TopFiles) SummarizeFiles(FileLayout[] files)
+        => SummarizeFiles(FileTable.FromFileLayouts("", files));
+
+    internal static (int Fragmented, FileSummary[] TopFiles) SummarizeFiles(FileTable table)
     {
         const int limit = 100;
-        var top = new PriorityQueue<(FileLayout File, int Index), (int Extents, int NegativeIndex)>();
+        var top = new PriorityQueue<int, (int Extents, int NegativeIndex)>();
         int fragmented = 0;
-        for (int index = 0; index < files.Length; index++)
+        for (int index = 0; index < table.Count; index++)
         {
-            FileLayout file = files[index];
+            ref readonly FileEntry file = ref table[index];
             if (!file.Fragmented) continue;
             fragmented++;
-            var priority = (file.Extents.Length, -index);
-            if (top.Count < limit) top.Enqueue((file, index), priority);
+            var priority = ((int)file.Extents.Count, -index);
+            if (top.Count < limit) top.Enqueue(index, priority);
             else if (top.TryPeek(out _, out var lowest) && priority.CompareTo(lowest) > 0)
             {
                 top.Dequeue();
-                top.Enqueue((file, index), priority);
+                top.Enqueue(index, priority);
             }
         }
         var summaries = top.UnorderedItems
             .Select(item => item.Element)
-            .OrderByDescending(item => item.File.Extents.Length)
-            .ThenBy(item => item.Index)
-            .Select(item => new FileSummary(item.File.Path, item.File.StreamName, item.File.Extents.Length,
-                item.File.Size, item.File.Movable ? "Eligible" : item.File.Flags.ToString()))
+            .OrderByDescending(index => table[index].Extents.Count)
+            .ThenBy(index => index)
+            .Select(index =>
+            {
+                ref readonly FileEntry file = ref table[index];
+                return new FileSummary(table.FormatPath(index), table.FormatStreamName(index), file.Extents.Count,
+                    file.Size, file.Movable ? "Eligible" : file.Flags.ToString());
+            })
             .ToArray();
         return (fragmented, summaries);
     }
@@ -92,7 +99,7 @@ public sealed class JobExecutor
         bool compressionSupported = false;
         bool deduplicationSupported = false;
         long scannedRecords = 0;
-        FileLayout[]? summarizedFiles = null;
+        FileTable? summarizedFiles = null;
         FileSummary[]? fileSummaries = null;
         int fragmentedFileCount = 0;
         long lastFileSummary = -5000;
@@ -198,7 +205,10 @@ public sealed class JobExecutor
             if (layout != null)
             {
                 warnings.AddRange(layout.Warnings);
-                initialFragmentedFiles = layout.Files.Count(f => f.Fragmented);
+                int frag = 0;
+                for (int i = 0; i < layout.Table.Count; i++)
+                    if (layout.Table[i].Fragmented) frag++;
+                initialFragmentedFiles = frag;
                 SaveLayoutIndex();
             }
             Publish(true);
@@ -386,7 +396,7 @@ public sealed class JobExecutor
             if (state == JobState.Completed) totalProgress = 1;
             else if (totalProgress.HasValue && estimatedMoveBytes > 0)
                 totalProgress = Math.Max(totalProgress.Value, Math.Min(.99, (double)moved / estimatedMoveBytes));
-            var files = layout?.Files;
+            var files = layout?.Table;
             if (files != null && (!ReferenceEquals(files, summarizedFiles) || clock.ElapsedMilliseconds - lastFileSummary >= 5000 || force && state is JobState.Completed or JobState.Partial or JobState.Cancelled or JobState.Failed or JobState.Interrupted))
             {
                 (fragmentedFileCount, fileSummaries) = SummarizeFiles(files);
@@ -398,7 +408,7 @@ public sealed class JobExecutor
                 process.Threads.Count, process.PrivateMemorySize64, process.TotalProcessorTime.TotalMilliseconds,
                 System.Runtime.Intrinsics.X86.Avx2.IsSupported ? "AVX2 for aligned map ranges of at least 64 bytes; scalar tails" : "POPCNT / scalar bitmap counting");
             store.Save(new(request.Id, request.Volume, request.Operation, state, message, progress, moved,
-                state == JobState.Scanning ? scannedRecords : layout?.RecordsScanned ?? scannedRecords, files == null ? 0 : fragmentedFileCount, files?.Length ?? 0, DateTimeOffset.UtcNow,
+                state == JobState.Scanning ? scannedRecords : layout?.RecordsScanned ?? scannedRecords, files == null ? 0 : fragmentedFileCount, files?.Count ?? 0, DateTimeOffset.UtcNow,
                 layout?.ObservedAt, layout == null && scanMap == null ? null : map, files == null ? null : fileSummaries,
                 warnings.ToArray(), plannedBytes, layout?.Volume.SizeBytes ?? volumeInfo?.SizeBytes ?? 0, layout?.Volume.FreeBytes ?? volumeInfo?.FreeBytes ?? 0,
                 request.Resources.CpuPercent, request.Resources.MemoryMiB, request.Resources.IoMiBPerSecond,
@@ -415,14 +425,33 @@ public sealed class JobExecutor
         }
         void UpdateConditionMetrics()
         {
-            var files = layout?.Files;
-            streamsAtThreshold = files?.Count(f => f.Fragmented && f.Extents.Length >= request.MinimumFragments) ?? 0;
-            eligibleStreamsAtThreshold = files?.Count(f => f.Fragmented && f.Movable && f.Extents.Length >= request.MinimumFragments &&
-                (f.Flags & (StreamFlags.Metadata | StreamFlags.Directory)) == 0) ?? 0;
-            mftExtents = FileSystemCapabilities.Supports(volumeInfo?.FileSystem ?? "", Operation.OptimizeMft)
-                ? files?.FirstOrDefault(f => (f.FileId & 0xFFFFFFFFFFFF) == 0 && f.StreamName.Length == 0)?.Extents.Length ?? 0 : 0;
-            fragmentedDirectoryIndexes = files?.Count(f => f.Fragmented && f.StreamName.EndsWith(":$INDEX_ALLOCATION", StringComparison.Ordinal)) ?? 0;
-            directoryIndexesAtThreshold = files?.Count(f => f.Extents.Length >= request.MinimumFragments && f.StreamName.EndsWith(":$INDEX_ALLOCATION", StringComparison.Ordinal)) ?? 0;
+            var table = layout?.Table;
+            streamsAtThreshold = 0;
+            eligibleStreamsAtThreshold = 0;
+            mftExtents = 0;
+            fragmentedDirectoryIndexes = 0;
+            directoryIndexesAtThreshold = 0;
+            if (table == null) return;
+            bool supportsMft = FileSystemCapabilities.Supports(volumeInfo?.FileSystem ?? "", Operation.OptimizeMft);
+            ReadOnlySpan<byte> indexAllocSuffix = ":$INDEX_ALLOCATION"u8;
+            for (int i = 0; i < table.Count; i++)
+            {
+                ref readonly FileEntry f = ref table[i];
+                int extCount = f.Extents.Count;
+                if (f.Fragmented && extCount >= request.MinimumFragments)
+                {
+                    streamsAtThreshold++;
+                    if (f.Movable && (f.Flags & (StreamFlags.Metadata | StreamFlags.Directory)) == 0)
+                        eligibleStreamsAtThreshold++;
+                }
+                if (supportsMft && mftExtents == 0 && (f.FileId & 0xFFFFFFFFFFFF) == 0 && f.StreamName.IsEmpty)
+                    mftExtents = extCount;
+                if (!f.StreamName.IsEmpty && table.GetStreamNameUtf8(i).EndsWith(indexAllocSuffix))
+                {
+                    if (f.Fragmented) fragmentedDirectoryIndexes++;
+                    if (extCount >= request.MinimumFragments) directoryIndexesAtThreshold++;
+                }
+            }
         }
         void Checkpoint()
         {

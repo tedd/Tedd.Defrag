@@ -16,8 +16,8 @@ public sealed class LayoutExplorerStore(JobStore store)
         var target = store.Layouts.GetOrAdd(id, _ => new LayoutExplorerStore(store));
         lock (target._sync)
         {
-            // Records and extent arrays are immutable. The executor replaces entries and bitmap bits.
-            target._layout = layout with { Bitmap = (byte[])layout.Bitmap.Clone(), Files = (FileLayout[])layout.Files.Clone() };
+            // PathTree and StringSlab are immutable; CloneForSnapshot shares them and clones only mutable entries/extents.
+            target._layout = layout with { Bitmap = (byte[])layout.Bitmap.Clone(), Table = layout.Table.CloneForSnapshot() };
             target._activity.Clear();
         }
     }
@@ -54,10 +54,14 @@ public sealed class LayoutExplorerStore(JobStore store)
         var files = new List<ClusterFile>();
         int matchingFiles = 0, returnedTextBytes = 0;
         MapFileSelection? selection = null;
-        foreach (var file in layout.Files)
+        var table = layout.Table;
+        Span<char> pathBuf = stackalloc char[512];
+        for (int index = 0; index < table.Count; index++)
         {
+            ref readonly FileEntry file = ref table[index];
+            ReadOnlySpan<Extent> extents = table.GetExtents(index);
             long clusters = 0, overlap = 0;
-            foreach (var extent in file.Extents)
+            foreach (var extent in extents)
             {
                 if (extent.IsSparse) continue;
                 clusters += extent.Length;
@@ -67,21 +71,37 @@ public sealed class LayoutExplorerStore(JobStore store)
             if (includeFiles && overlap > 0)
             {
                 matchingFiles++;
-                int textBytes = Encoding.UTF8.GetByteCount(file.Path) + Encoding.UTF8.GetByteCount(file.StreamName);
+                int textBytes = table.Paths.GetPathUtf8ByteCount(file.Path) + table.Strings.GetUtf8ByteCount(file.StreamName);
                 if (files.Count < MaximumFiles && returnedTextBytes + textBytes <= 1_000_000)
                 {
-                    files.Add(new(file.FileId, file.Path, file.StreamName, file.Size, clusters, overlap, file.Extents.Length, Status(file)));
+                    files.Add(new(file.FileId, table.FormatPath(index), table.FormatStreamName(index), file.Size, clusters, overlap, extents.Length, Status(in file)));
                     returnedTextBytes += textBytes;
                 }
             }
-            bool identityMatch = selectedFileId == file.FileId && string.Equals(file.StreamName, selectedStream ?? "", StringComparison.Ordinal);
-            bool pathMatch = selectedPath != null && string.Equals(file.Path, selectedPath, StringComparison.OrdinalIgnoreCase);
+            bool identityMatch = selectedFileId == file.FileId && string.Equals(table.FormatStreamName(index), selectedStream ?? "", StringComparison.Ordinal);
+            bool pathMatch = false;
+            if (selectedPath != null)
+            {
+                if (table.TryFormatPath(index, pathBuf, out int written))
+                    pathMatch = pathBuf.Slice(0, written).Equals(selectedPath.AsSpan(), StringComparison.OrdinalIgnoreCase);
+                else
+                    pathMatch = string.Equals(table.FormatPath(index), selectedPath, StringComparison.OrdinalIgnoreCase);
+            }
             if (identityMatch || pathMatch)
             {
-                var ranges = file.Extents.Where(e => !e.IsSparse).Take(65536).Select(e => new ClusterRange(e.Lcn, e.Length)).ToArray();
-                var candidate = new MapFileSelection(file.FileId, file.Path, file.StreamName, file.Size, clusters,
-                    file.Extents.Length, Status(file), ranges);
-                if (identityMatch || selection == null || selection.Stream.Length > 0 && file.StreamName.Length == 0) selection = candidate;
+                var rangeList = new List<ClusterRange>(Math.Min(extents.Length, 65536));
+                foreach (var e in extents)
+                {
+                    if (!e.IsSparse)
+                    {
+                        rangeList.Add(new ClusterRange(e.Lcn, e.Length));
+                        if (rangeList.Count == 65536) break;
+                    }
+                }
+                string streamName = table.FormatStreamName(index);
+                var candidate = new MapFileSelection(file.FileId, table.FormatPath(index), streamName, file.Size, clusters,
+                    extents.Length, Status(in file), rangeList.ToArray());
+                if (identityMatch || selection == null || selection.Stream.Length > 0 && streamName.Length == 0) selection = candidate;
             }
         }
         foreach (var range in activity)
@@ -99,27 +119,9 @@ public sealed class LayoutExplorerStore(JobStore store)
     {
         lock (_sync)
         {
-            if (_layout == null || (uint)move.FileIndex >= (uint)_layout.Files.Length) return;
-            var file = _layout.Files[move.FileIndex];
-            if (file.FileId != move.FileId) return;
-            var updated = new List<Extent>(file.Extents.Length + 2);
-            foreach (var extent in file.Extents)
-            {
-                long a = Math.Max(extent.Vcn, move.Vcn), b = Math.Min(extent.Vcn + extent.Length, move.Vcn + move.Clusters);
-                if (a >= b) { updated.Add(extent); continue; }
-                if (a > extent.Vcn) updated.Add(new(extent.Vcn, extent.Lcn, a - extent.Vcn));
-                updated.Add(new(a, move.DestinationLcn + a - move.Vcn, b - a));
-                if (b < extent.Vcn + extent.Length) updated.Add(new(b, extent.Lcn + b - extent.Vcn, extent.Vcn + extent.Length - b));
-            }
-            var merged = new List<Extent>(updated.Count);
-            foreach (var extent in updated)
-            {
-                if (merged.Count > 0 && merged[^1] is var previous && previous.Vcn + previous.Length == extent.Vcn &&
-                    previous.Lcn >= 0 && extent.Lcn == previous.Lcn + previous.Length)
-                    merged[^1] = previous with { Length = previous.Length + extent.Length };
-                else merged.Add(extent);
-            }
-            _layout.Files[move.FileIndex] = file with { Extents = merged.ToArray() };
+            if (_layout == null || (uint)move.FileIndex >= (uint)_layout.Table.Count) return;
+            if (_layout.Table[move.FileIndex].FileId != move.FileId) return;
+            _layout.Table.ApplyMove(move.FileIndex, move.Vcn, move.DestinationLcn, move.Clusters);
             BitmapOperations.SetRange(_layout.Bitmap, move.SourceLcn, move.Clusters, false);
             BitmapOperations.SetRange(_layout.Bitmap, move.DestinationLcn, move.Clusters, true);
             if (_activity.Count == 256) _activity.Dequeue();
@@ -127,7 +129,7 @@ public sealed class LayoutExplorerStore(JobStore store)
         }
     }
 
-    private static string Status(FileLayout file) => file.Movable ? "Eligible" : file.Flags.ToString();
+    private static string Status(in FileEntry file) => file.Movable ? "Eligible" : file.Flags.ToString();
 
     private static void AddSemantic(MapCell[] cells, long start, long length, Extent extent, bool fragmented, StreamFlags flags)
     {

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using System.Text.RegularExpressions;
 using Tedd;
@@ -33,6 +34,21 @@ public sealed class PathRules
     public bool HasSelections => _selected.Length > 0;
     public bool IsExcluded(string path) => MatchesAny(_excluded, path, timeoutMatches: true);
     public bool IsSelected(string path) => _selected.Length == 0 || MatchesAny(_selected, path, timeoutMatches: false);
+
+    public bool IsExcluded(ReadOnlySpan<char> path) => _excluded.Length > 0 && MatchesAnySpan(_excluded, path, timeoutMatches: true);
+    public bool IsSelected(ReadOnlySpan<char> path) => _selected.Length == 0 || MatchesAnySpan(_selected, path, timeoutMatches: false);
+
+    public bool IsExcluded(FileTable table, int fileIndex)
+        => _excluded.Length > 0 && MatchesPathHandle(_excluded, table.Paths, table[fileIndex].Path, timeoutMatches: true);
+
+    public bool IsSelected(FileTable table, int fileIndex)
+        => _selected.Length == 0 || MatchesPathHandle(_selected, table.Paths, table[fileIndex].Path, timeoutMatches: false);
+
+    public bool IsExcluded(PathTree paths, PathHandle path)
+        => _excluded.Length > 0 && MatchesPathHandle(_excluded, paths, path, timeoutMatches: true);
+
+    public bool IsSelected(PathTree paths, PathHandle path)
+        => _selected.Length == 0 || MatchesPathHandle(_selected, paths, path, timeoutMatches: false);
 
     private static CompiledRule[] Compile(IEnumerable<PathRule> rules) => rules.Select(CompileRule).ToArray();
 
@@ -82,6 +98,78 @@ public sealed class PathRules
             catch (RegexMatchTimeoutException) when (timeoutMatches) { return true; }
         }
         return false;
+    }
+
+    private static bool MatchesPathHandle(CompiledRule[] rules, PathTree paths, PathHandle path, bool timeoutMatches)
+    {
+        Span<char> stackBuf = stackalloc char[512];
+        if (paths.TryFormatPath(path, stackBuf, out int written))
+            return MatchesAnySpan(rules, stackBuf.Slice(0, written), timeoutMatches);
+
+        int required = paths.GetPathCharCount(path);
+        char[] rented = ArrayPool<char>.Shared.Rent(required);
+        try
+        {
+            if (!paths.TryFormatPath(path, rented, out written))
+                return timeoutMatches;
+            return MatchesAnySpan(rules, rented.AsSpan(0, written), timeoutMatches);
+        }
+        finally
+        {
+            ArrayPool<char>.Shared.Return(rented);
+        }
+    }
+
+    private static bool MatchesAnySpan(CompiledRule[] rules, ReadOnlySpan<char> path, bool timeoutMatches)
+    {
+        if (rules.Length == 0) return false;
+        ReadOnlySpan<char> normalized = path;
+        char[]? rented = null;
+        if (!path.IsEmpty && (path.Contains('/') || path[^1] == '\\'))
+        {
+            int trimmedLen = path.Length;
+            while (trimmedLen > 0 && (path[trimmedLen - 1] == '\\' || path[trimmedLen - 1] == '/')) trimmedLen--;
+            if (path.Slice(0, trimmedLen).Contains('/'))
+            {
+                rented = ArrayPool<char>.Shared.Rent(trimmedLen);
+                Span<char> dst = rented.AsSpan(0, trimmedLen);
+                for (int i = 0; i < trimmedLen; i++) dst[i] = path[i] == '/' ? '\\' : path[i];
+                normalized = dst;
+            }
+            else
+            {
+                normalized = path.Slice(0, trimmedLen);
+            }
+        }
+
+        string? normalizedString = null;
+        try
+        {
+            foreach (var rule in rules)
+            {
+                try
+                {
+                    bool match = rule.Source.Kind switch
+                    {
+                        PathRuleKind.Path => normalized.Equals(rule.NormalizedPath.AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                            (normalized.Length > rule.NormalizedPath!.Length &&
+                             normalized.StartsWith(rule.NormalizedPath.AsSpan(), StringComparison.OrdinalIgnoreCase) &&
+                             normalized[rule.NormalizedPath.Length] == '\\'),
+                        PathRuleKind.Wildcard => rule.Wildcard!.IsMatch(normalizedString ??= normalized.ToString()),
+                        PathRuleKind.Glob => rule.Regex!.IsMatch(normalized),
+                        PathRuleKind.Regex => rule.Regex!.IsMatch(path),
+                        _ => false
+                    };
+                    if (match) return true;
+                }
+                catch (RegexMatchTimeoutException) when (timeoutMatches) { return true; }
+            }
+            return false;
+        }
+        finally
+        {
+            if (rented != null) ArrayPool<char>.Shared.Return(rented);
+        }
     }
 
     private static string GlobExpression(string pattern)

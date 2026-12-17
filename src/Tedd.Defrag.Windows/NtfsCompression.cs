@@ -285,7 +285,7 @@ public static class CompressionInventory
     public static CompressionInventoryResult Read(VolumeLayout layout, Action checkpoint, CancellationToken token,
         Action<WorkProgress>? progress = null)
     {
-        if (!layout.Volume.FileSystem.Equals("NTFS", StringComparison.OrdinalIgnoreCase) || !layout.Files.Any(IsCandidate))
+        if (!layout.Volume.FileSystem.Equals("NTFS", StringComparison.OrdinalIgnoreCase) || !HasAnyCandidate(layout.Table))
         {
             progress?.Invoke(new("Compression inventory complete", 0, 0, "files"));
             return CompressionInventoryResult.Empty;
@@ -298,31 +298,37 @@ public static class CompressionInventory
         Func<string, long> getAllocatedSize, Action checkpoint, CancellationToken token, Action<WorkProgress>? progress = null)
     {
         var watch = Stopwatch.StartNew();
-        var candidates = layout.Files.Where(IsCandidate).DistinctBy(file => file.FileId).ToArray();
+        var table = layout.Table;
+        var seenIds = new HashSet<ulong>();
+        var candidateIndices = new List<int>();
+        for (int i = 0; i < table.Count; i++)
+            if (IsCandidate(table, i) && seenIds.Add(table[i].FileId)) candidateIndices.Add(i);
         int completed = 0;
         long lastReport = -1000;
         var files = new List<CompressedFileSummary>();
         var warnings = new List<string>();
         long totalSize = 0, totalSaved = 0;
         Report(true);
-        foreach (var file in candidates)
+        foreach (int index in candidateIndices)
         {
             token.ThrowIfCancellationRequested(); checkpoint();
+            string path = table.FormatPath(index);
+            long size = table[index].Size;
             try
             {
-                CompressionFileState state = getState(file.Path);
+                CompressionFileState state = getState(path);
                 if (!state.IsCompressed) continue;
-                long allocated = getAllocatedSize(file.Path);
-                long saved = Math.Max(0, file.Size - allocated);
-                files.Add(new(file.Path, TypeName(state), file.Size, saved));
-                totalSize = checked(totalSize + file.Size);
+                long allocated = getAllocatedSize(path);
+                long saved = Math.Max(0, size - allocated);
+                files.Add(new(path, TypeName(state), size, saved));
+                totalSize = checked(totalSize + size);
                 totalSaved = checked(totalSaved + saved);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception or COMException or NotSupportedException)
             {
-                if (warnings.Count < 50) warnings.Add($"{file.Path}: compressed-size inspection failed: {error.Message}");
+                if (warnings.Count < 50) warnings.Add($"{path}: compressed-size inspection failed: {error.Message}");
             }
-            finally { completed++; Report(completed == candidates.Length); }
+            finally { completed++; Report(completed == candidateIndices.Count); }
         }
         return new(files.OrderByDescending(file => file.BytesSaved).ThenBy(file => file.Path, StringComparer.OrdinalIgnoreCase)
             .Take(MaximumFiles).ToArray(), files.Count, totalSize, totalSaved, warnings.ToArray());
@@ -330,18 +336,29 @@ public static class CompressionInventory
         void Report(bool force = false)
         {
             if (!force && watch.ElapsedMilliseconds - lastReport < 200) return;
-            bool finished = completed == candidates.Length;
+            bool finished = completed == candidateIndices.Count;
             progress?.Invoke(new(finished ? "Compression inventory complete" : "Inspecting compressed files", completed,
-                candidates.Length, "files", ActiveWorkers: finished ? 0 : 1, PeakWorkers: candidates.Length > 0 ? 1 : 0,
+                candidateIndices.Count, "files", ActiveWorkers: finished ? 0 : 1, PeakWorkers: candidateIndices.Count > 0 ? 1 : 0,
                 ElapsedMilliseconds: watch.ElapsedMilliseconds));
             lastReport = watch.ElapsedMilliseconds;
         }
     }
 
-    private static bool IsCandidate(FileLayout file) => file.StreamName.Length == 0 &&
-        (file.Flags & (StreamFlags.Compressed | StreamFlags.ReparsePoint)) != 0 &&
-        (file.Flags & (StreamFlags.Directory | StreamFlags.Incomplete)) == 0 &&
-        !file.Path.Contains("<unresolved>", StringComparison.Ordinal);
+    private static bool HasAnyCandidate(FileTable table)
+    {
+        for (int i = 0; i < table.Count; i++)
+            if (IsCandidate(table, i)) return true;
+        return false;
+    }
+
+    private static bool IsCandidate(FileTable table, int index)
+    {
+        ref readonly FileEntry file = ref table[index];
+        return file.StreamName.IsEmpty &&
+            (file.Flags & (StreamFlags.Compressed | StreamFlags.ReparsePoint)) != 0 &&
+            (file.Flags & (StreamFlags.Directory | StreamFlags.Incomplete)) == 0 &&
+            !table.FormatPath(index).Contains("<unresolved>", StringComparison.Ordinal);
+    }
 
     private static string TypeName(CompressionFileState state)
     {

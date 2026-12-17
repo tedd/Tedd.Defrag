@@ -16,40 +16,40 @@ public sealed class ExecutionContinuationTests
         var volume = Volume(6, [File(32, [new(0, 0, 1)]), File(33, [new(0, 2, 1)]), File(34, [new(0, 1, 1)])]);
         var selected = Request(Operation.Alphabetical) with
         {
-            SelectedPaths = [new(volume.Layout.Files[0].Path)], MinimumFragments = int.MaxValue
+            SelectedPaths = [new(volume.Layout.Table.FormatPath(0))], MinimumFragments = int.MaxValue
         };
         var limited = Run(volume, selected);
         Assert.Equal(0, limited.BytesMoved);
         Assert.Equal(1, limited.FilesConsidered);
         Assert.Contains("Requested layout already satisfied within the selected scope", limited.Message);
         Assert.Contains("1 inclusion rule; other files are outside this job", limited.Message);
-        Assert.Equal(2, volume.Layout.Files[1].Extents[0].Lcn);
+        Assert.Equal(2, volume.Layout.Table.GetExtents(1)[0].Lcn);
 
         var wholeVolume = Run(volume, selected with { Id = Guid.NewGuid(), SelectedPaths = [] });
         Assert.Equal(JobState.Completed, wholeVolume.State);
         Assert.Equal(3, wholeVolume.FilesConsidered);
         Assert.True(wholeVolume.BytesMoved > 0);
         Assert.Contains("Optimization scope: entire volume", wholeVolume.Message);
-        Assert.Equal(1, volume.Layout.Files[1].Extents[0].Lcn);
-        Assert.Equal(2, volume.Layout.Files[2].Extents[0].Lcn);
+        Assert.Equal(1, volume.Layout.Table.GetExtents(1)[0].Lcn);
+        Assert.Equal(2, volume.Layout.Table.GetExtents(2)[0].Lcn);
     }
 
     [Fact]
     public void WholeVolumeOrderingStillPreservesExplicitExclusions()
     {
         var volume = Volume(6, [File(32, [new(0, 2, 1)]), File(33, [new(0, 0, 1)]), File(34, [new(0, 1, 1)])]);
-        var request = Request(Operation.Alphabetical) with { Exclusions = [new(volume.Layout.Files[1].Path)] };
+        var request = Request(Operation.Alphabetical) with { Exclusions = [new(volume.Layout.Table.FormatPath(1))] };
         var result = Run(volume, request);
         Assert.True(result.BytesMoved > 0);
         Assert.DoesNotContain(volume.Attempts, move => move.FileId == 33);
-        Assert.Equal(0, volume.Layout.Files[1].Extents[0].Lcn);
+        Assert.Equal(0, volume.Layout.Table.GetExtents(1)[0].Lcn);
     }
 
     [Fact]
     public void AnalysisReportIdentifiesTheScopeOfSubsequentOptimization()
     {
         var volume = ManyFiles(3);
-        var request = Request(Operation.Analyze) with { SelectedPaths = [new(volume.Layout.Files[0].Path)] };
+        var request = Request(Operation.Analyze) with { SelectedPaths = [new(volume.Layout.Table.FormatPath(0))] };
         var result = Run(volume, request);
         Assert.Equal(3, result.TotalFiles);
         Assert.Contains("Optimization scope: 1 inclusion rule", result.Message);
@@ -74,8 +74,8 @@ public sealed class ExecutionContinuationTests
         Assert.Equal(JobState.Completed, result.State);
         Assert.Equal(3, result.VerifiedMoves);
         Assert.Equal(2, volume.Scans);
-        Assert.Equal(0, volume.Layout.Files[0].Extents[0].Lcn);
-        Assert.Equal(1, volume.Layout.Files[1].Extents[0].Lcn);
+        Assert.Equal(0, volume.Layout.Table.GetExtents(0)[0].Lcn);
+        Assert.Equal(1, volume.Layout.Table.GetExtents(1)[0].Lcn);
     }
 
     [Fact]
@@ -102,7 +102,7 @@ public sealed class ExecutionContinuationTests
         var volume = Volume(10, [File(32, [new(0, 0, 4), new(4, 8, 1)]), File(33, [new(0, 4, 4)])]);
         var result = Run(volume, Request(operation));
         Assert.Equal(JobState.Completed, result.State);
-        Assert.All(volume.Layout.Files, file => Assert.Single(file.Extents));
+        for (int i = 0; i < volume.Layout.Table.Count; i++) Assert.Equal(1, volume.Layout.Table.GetExtents(i).Length);
         Assert.Equal(6 * 4096, result.BytesMoved);
     }
 
@@ -118,8 +118,8 @@ public sealed class ExecutionContinuationTests
         Assert.Equal(JobState.Partial, result.State);
         Assert.Equal(1, result.FailedMoves);
         Assert.Equal(0, volume.BitmapRefreshes);
-        Assert.Equal(2, volume.Layout.Files[1].Extents[0].Lcn);
-        Assert.Equal(4, volume.Layout.Files[2].Extents[0].Lcn);
+        Assert.Equal(2, volume.Layout.Table.GetExtents(1)[0].Lcn);
+        Assert.Equal(4, volume.Layout.Table.GetExtents(2)[0].Lcn);
         Assert.Single(volume.Attempts, move => move.FileId == 32);
     }
 
@@ -150,7 +150,7 @@ public sealed class ExecutionContinuationTests
         var result = Run(volume, Request(Operation.MinimumWrite));
         Assert.Equal(JobState.Completed, result.State);
         Assert.Equal(0, result.FilesBlocked);
-        Assert.All(volume.Layout.Files, file => Assert.Single(file.Extents));
+        for (int i = 0; i < volume.Layout.Table.Count; i++) Assert.Equal(1, volume.Layout.Table.GetExtents(i).Length);
     }
 
     [Fact]
@@ -160,8 +160,8 @@ public sealed class ExecutionContinuationTests
         var volume = Volume(13, [mft, File(33, [new(0, 4, 4)]), File(34, [new(0, 10, 1), new(1, 12, 1)])]);
         var result = Run(volume, Request(Operation.OptimizeMft));
         Assert.Equal(JobState.Completed, result.State);
-        Assert.Single(volume.Layout.Files[0].Extents);
-        Assert.True(volume.Layout.Files[2].Fragmented);
+        Assert.Equal(1, volume.Layout.Table.GetExtents(0).Length);
+        Assert.True(volume.Layout.Table[2].Fragmented);
     }
 
     [Theory]
@@ -222,14 +222,14 @@ public sealed class ExecutionContinuationTests
     public void TotalEstimateHonorsEligibilityPathsSizesAndByteBudget()
     {
         var volume = ManyFiles(6);
-        volume.Layout.Files[0] = volume.Layout.Files[0] with { Flags = StreamFlags.Excluded };
-        volume.Layout.Files[1] = volume.Layout.Files[1] with { Flags = StreamFlags.Metadata };
-        volume.Layout.Files[2] = volume.Layout.Files[2] with { Flags = StreamFlags.Directory };
-        volume.Layout.Files[3] = volume.Layout.Files[3] with { Size = 1 };
+        volume.Layout.Table.SetFlags(0, StreamFlags.Excluded);
+        volume.Layout.Table.SetFlags(1, StreamFlags.Metadata);
+        volume.Layout.Table.SetFlags(2, StreamFlags.Directory);
+        volume.Layout.Table.SetSize(3, 1);
         var request = Request(Operation.MinimumWrite) with
         {
             MinimumFileBytes = 4096,
-            Exclusions = [new(volume.Layout.Files[4].Path)]
+            Exclusions = [new(volume.Layout.Table.FormatPath(4))]
         };
         var rules = new PathRules(request.SelectedPaths, request.Exclusions);
 
@@ -258,8 +258,8 @@ public sealed class ExecutionContinuationTests
     public void FileFailureDoesNotStopWorkInLaterBatches(Operation operation)
     {
         var volume = ManyFiles(1030);
-        ulong failedId = volume.Layout.Files[operation == Operation.Pack ? ^1 : 0].FileId;
-        ulong laterId = volume.Layout.Files[operation == Operation.Pack ? 0 : ^1].FileId;
+        ulong failedId = volume.Layout.Table[operation == Operation.Pack ? volume.Layout.Table.Count - 1 : 0].FileId;
+        ulong laterId = volume.Layout.Table[operation == Operation.Pack ? 0 : volume.Layout.Table.Count - 1].FileId;
         volume.BeforeMove = (file, _) => { if (file.FileId == failedId) throw new Win32Exception(5); };
 
         var result = Run(volume, Request(operation));
@@ -387,14 +387,14 @@ public sealed class ExecutionContinuationTests
         Assert.Equal(JobState.Completed, result.State);
         Assert.Equal(1100, result.VerifiedMoves);
         Assert.Equal(0, volume.BitmapRefreshes);
-        Assert.All(volume.Layout.Files, file => Assert.Single(file.Extents));
+        for (int i = 0; i < volume.Layout.Table.Count; i++) Assert.Equal(1, volume.Layout.Table.GetExtents(i).Length);
     }
 
     [Fact]
     public void PreflightRejectionDoesNotInvalidateMinimumWriteAllocationState()
     {
         var volume = ManyFiles(1030);
-        ulong rejectedId = volume.Layout.Files[0].FileId;
+        ulong rejectedId = volume.Layout.Table[0].FileId;
         volume.BeforeMove = (file, _) =>
         {
             if (file.FileId == rejectedId) throw new MovePreconditionException("Source changed before submission");
@@ -496,7 +496,7 @@ public sealed class ExecutionContinuationTests
     public void AmbiguousMoveIsReconciledBeforeAnotherBatchUsesFreeSpace()
     {
         var volume = ManyFiles(520);
-        ulong failedId = volume.Layout.Files[^1].FileId;
+        ulong failedId = volume.Layout.Table[volume.Layout.Table.Count - 1].FileId;
         volume.BeforeMove = (file, move) =>
         {
             if (file.FileId != failedId) return;
@@ -584,7 +584,7 @@ public sealed class ExecutionContinuationTests
     public void ConcurrentExecutionReconcilesFailureAndHonorsTheSharedByteBudget()
     {
         var volume = ManyFiles(60);
-        ulong failedId = volume.Layout.Files[0].FileId;
+        ulong failedId = volume.Layout.Table[0].FileId;
         volume.BeforeMove = (file, move) =>
         {
             if (file.FileId != failedId) return;
@@ -651,7 +651,7 @@ public sealed class ExecutionContinuationTests
         Assert.True(batches > 1);
         Assert.Equal(1100, visits.Count);
         Assert.All(visits.Values, visits => Assert.Equal(1, visits));
-        Assert.All(layout.Files, file => Assert.Single(file.Extents));
+        for (int i = 0; i < layout.Table.Count; i++) Assert.Equal(1, layout.Table.GetExtents(i).Length);
     }
 
     [Fact]
@@ -660,9 +660,10 @@ public sealed class ExecutionContinuationTests
         var volume = ManyFiles(513);
         var layout = volume.Layout;
         // The next file spans the boundary of the 1,024-move execution window.
-        var old = layout.Files[511];
+        ulong oldFileId = layout.Table[511].FileId;
         var extra = new Extent(2, 19000, 1);
-        layout.Files[511] = old with { Extents = [.. old.Extents, extra], Size = 3 * 4096 };
+        layout.Table.UpdateExtents(511, [.. layout.Table.GetExtents(511).ToArray(), extra]);
+        layout.Table.SetSize(511, 3 * 4096);
         BitmapOperations.SetRange(layout.Bitmap, extra.Lcn, extra.Length, true);
         var planner = new LayoutPlanner(); using var session = new PlanningSession();
 
@@ -671,8 +672,8 @@ public sealed class ExecutionContinuationTests
         foreach (var move in first.Moves) { LayoutMutation.Apply(layout, move); session.MoveVerified(move); }
         var second = planner.Plan(layout, Request(Operation.Alphabetical), session: session);
 
-        Assert.Equal(old.FileId, second.Moves[0].FileId);
-        Assert.Single(second.Moves, m => m.FileId == old.FileId);
+        Assert.Equal(oldFileId, second.Moves[0].FileId);
+        Assert.Single(second.Moves, m => m.FileId == oldFileId);
         Assert.Equal(0, second.FilesBlocked);
         Assert.Equal(513, second.FilesConsidered);
     }
@@ -723,7 +724,7 @@ public sealed class ExecutionContinuationTests
     }
 
     [Fact]
-    public void DynamicPackAndDefragRetainsItsAllocationIndexAcrossWindows()
+    public void PackAndDefragContinuesItsFixedPlacementsAcrossWindows()
     {
         var layout = ManyFiles(1100).Layout;
         var planner = new LayoutPlanner();
@@ -736,8 +737,8 @@ public sealed class ExecutionContinuationTests
 
         Assert.NotEmpty(second.Moves);
         Assert.DoesNotContain("Indexing free space", phases);
-        Assert.Contains("Free-space index ready", phases);
-        Assert.Contains("Sorting candidates", phases);
+        Assert.DoesNotContain("Sorting candidates", phases);
+        Assert.Contains("Continuing relocation plan", phases);
     }
 
     [Theory]
@@ -854,7 +855,7 @@ public sealed class ExecutionContinuationTests
         public VolumeLayout Scan(JobRequest request, Action<double, long, string> progress, Action checkpoint, CancellationToken token, Action<WorkProgress>? diagnostics = null, Action<ScanMapUpdate>? mapProgress = null)
         {
             checkpoint(); BeforeScan?.Invoke(); Scans++;
-            return Layout with { Bitmap = Layout.Bitmap.ToArray(), Files = Layout.Files.ToArray() };
+            return Layout with { Bitmap = Layout.Bitmap.ToArray(), Table = Layout.Table.CloneForSnapshot() };
         }
         public byte[] ReadBitmap(JobRequest request, Action checkpoint, CancellationToken token)
         {

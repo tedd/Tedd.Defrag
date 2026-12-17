@@ -14,7 +14,7 @@ public sealed class AnalysisProgressTests
     {
         var layout = SyntheticVolume.Create();
         FileLayout Candidate(ulong id) => new(id, $@"V:\file-{id}", "", StreamFlags.Compressed, 1000, 0, 0, []);
-        layout = layout with { Files = [Candidate(32), Candidate(32), Candidate(33), Candidate(34)] };
+        layout = layout with { Table = FileTable.FromFileLayouts(layout.Volume.Root, [Candidate(32), Candidate(32), Candidate(33), Candidate(34)]) };
         var reports = new List<WorkProgress>();
         var inspected = new List<string>();
 
@@ -40,7 +40,8 @@ public sealed class AnalysisProgressTests
     public void EmptyInventoryReportsCompletionWithoutOpeningFiles()
     {
         var reports = new List<WorkProgress>();
-        var result = CompressionInventory.Read(SyntheticVolume.Create() with { Files = [] }, () => { }, default, reports.Add);
+        var emptyLayout = SyntheticVolume.Create();
+        var result = CompressionInventory.Read(emptyLayout with { Table = new FileTable(emptyLayout.Volume.Root) }, () => { }, default, reports.Add);
         Assert.Equal(CompressionInventoryResult.Empty, result);
         Assert.Equal("Compression inventory complete", Assert.Single(reports).Phase);
         Assert.Equal(0, reports[0].ActiveWorkers);

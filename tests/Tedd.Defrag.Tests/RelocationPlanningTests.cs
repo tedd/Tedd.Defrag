@@ -14,8 +14,8 @@ public sealed class RelocationPlanningTests
         var moves = Execute(layout, Operation.Alphabetical);
         Assert.Equal(3, moves.Count);
         Assert.Equal(3, moves.Sum(move => move.Clusters));
-        Assert.Equal(0, layout.Files[0].Extents[0].Lcn);
-        Assert.Equal(1, layout.Files[1].Extents[0].Lcn);
+        Assert.Equal(0, layout.Table.GetExtents(0)[0].Lcn);
+        Assert.Equal(1, layout.Table.GetExtents(1)[0].Lcn);
     }
 
     [Fact]
@@ -34,7 +34,7 @@ public sealed class RelocationPlanningTests
         var layout = Layout(2000, File(32, new Extent(0, 1, 1500)));
         var moves = Execute(layout, Operation.Alphabetical);
         Assert.Equal(1500, moves.Sum(move => move.Clusters));
-        Assert.Equal(new Extent(0, 0, 1500), Assert.Single(layout.Files[0].Extents));
+        Assert.Equal(new Extent(0, 0, 1500), Assert.Single(layout.Table.GetExtents(0).ToArray()));
     }
 
     [Fact]
@@ -48,7 +48,7 @@ public sealed class RelocationPlanningTests
             var layout = Layout(count + 1, permutation.Select((source, index) => File((ulong)index + 32, new Extent(0, source, 1))).ToArray());
             var moves = Execute(layout, Operation.Alphabetical);
             Assert.True(moves.Count <= count * 2);
-            for (int index = 0; index < count; index++) Assert.Equal(index, layout.Files[index].Extents[0].Lcn);
+            for (int index = 0; index < count; index++) Assert.Equal(index, layout.Table.GetExtents(index)[0].Lcn);
         }
     }
 
@@ -68,9 +68,10 @@ public sealed class RelocationPlanningTests
             var layout = Layout(61, files);
             Execute(layout, Operation.Alphabetical);
             long target = 0;
-            foreach (var file in layout.Files)
+            for (int i = 0; i < layout.Table.Count; i++)
             {
-                Assert.Equal(new Extent(0, target, file.Size / 4096), Assert.Single(file.Extents));
+                ref readonly var file = ref layout.Table[i];
+                Assert.Equal(new Extent(0, target, file.Size / 4096), Assert.Single(layout.Table.GetExtents(i).ToArray()));
                 target += file.Size / 4096;
             }
         }
@@ -85,9 +86,10 @@ public sealed class RelocationPlanningTests
         BitmapOperations.SetRange(layout.Bitmap, 0, 1, true);
         var moves = Execute(layout, Operation.Alphabetical);
         Assert.All(moves, move => Assert.DoesNotContain(move.DestinationLcn, new long[] { 0, 2, 4 }));
-        Assert.Equal(excluded, layout.Files[2]); Assert.Equal(compressed, layout.Files[3]);
-        Assert.Equal(1, layout.Files[0].Extents[0].Lcn);
-        Assert.Equal(3, layout.Files[1].Extents[0].Lcn);
+        Assert.Equal(excluded.Flags, layout.Table[2].Flags); Assert.Equal(excluded.Extents, layout.Table.GetExtents(2).ToArray());
+        Assert.Equal(compressed.Flags, layout.Table[3].Flags); Assert.Equal(compressed.Extents, layout.Table.GetExtents(3).ToArray());
+        Assert.Equal(1, layout.Table.GetExtents(0)[0].Lcn);
+        Assert.Equal(3, layout.Table.GetExtents(1)[0].Lcn);
     }
 
     [Theory]
@@ -100,9 +102,74 @@ public sealed class RelocationPlanningTests
         var moves = Execute(layout, operation);
         Assert.Contains(moves, move => move.FileIndex == 1);
         Assert.DoesNotContain(moves, move => move.FileIndex == 0 && move.Vcn < 4);
-        Assert.Equal(new Extent(0, 0, 5), Assert.Single(layout.Files[0].Extents));
-        Assert.Equal(new Extent(0, 5, 4), Assert.Single(layout.Files[1].Extents));
+        Assert.Equal(new Extent(0, 0, 5), Assert.Single(layout.Table.GetExtents(0).ToArray()));
+        Assert.Equal(new Extent(0, 5, 4), Assert.Single(layout.Table.GetExtents(1).ToArray()));
         Assert.Equal(6, moves.Sum(move => move.Clusters));
+    }
+
+    [Fact]
+    public void PackAndDefragPacksAroundBarriersAndFillsSkippedHoles()
+    {
+        // Physical order A, B, D, C. A one-cluster hole before the barrier at 3 is too
+        // small for B but is filled by D, which comes later in physical order.
+        var layout = Layout(20, File(32, new Extent(0, 5, 2)), File(33, new Extent(0, 10, 1), new Extent(1, 15, 1)),
+            File(34, new Extent(0, 18, 2)), File(35, new Extent(0, 12, 1)));
+        BitmapOperations.SetRange(layout.Bitmap, 3, 1, true);
+        Execute(layout, Operation.PackAndDefrag);
+        Assert.Equal(new Extent(0, 0, 2), Assert.Single(layout.Table.GetExtents(0).ToArray()));
+        Assert.Equal(new Extent(0, 4, 2), Assert.Single(layout.Table.GetExtents(1).ToArray()));
+        Assert.Equal(new Extent(0, 6, 2), Assert.Single(layout.Table.GetExtents(2).ToArray()));
+        Assert.Equal(new Extent(0, 2, 1), Assert.Single(layout.Table.GetExtents(3).ToArray()));
+        Assert.Empty(Execute(layout, Operation.PackAndDefrag));
+    }
+
+    [Fact]
+    public void PackAndDefragMovesAContiguousStreamDownInsteadOfKeepingItsAnchor()
+    {
+        var layout = Layout(24, File(32, new Extent(0, 20, 1), new Extent(1, 5, 4)));
+        Execute(layout, Operation.PackAndDefrag);
+        Assert.Equal(new Extent(0, 0, 5), Assert.Single(layout.Table.GetExtents(0).ToArray()));
+    }
+
+    [Fact]
+    public void PackAndDefragConvergesWithoutRaisingTheHighestClusterOrFragmentation()
+    {
+        for (int seed = 0; seed < 40; seed++)
+        {
+            var random = new Random(seed);
+            const int clusters = 800;
+            var barriers = Enumerable.Range(0, clusters).Where(_ => random.Next(15) == 0).ToHashSet();
+            var open = Enumerable.Range(0, clusters).Where(lcn => !barriers.Contains(lcn)).OrderBy(_ => random.Next()).ToList();
+            var files = new List<FileLayout>();
+            int next = 0;
+            while (open.Count - next > open.Count / 3)
+            {
+                int size = 1 + random.Next(6);
+                var extents = new List<Extent>();
+                for (int vcn = 0; vcn < size; vcn++) extents.Add(new(vcn, open[next++], 1));
+                files.Add(File((ulong)files.Count + 32, extents.ToArray()));
+            }
+            var layout = Layout(clusters, files.ToArray());
+            foreach (int barrier in barriers) BitmapOperations.SetRange(layout.Bitmap, barrier, 1, true);
+            long highestBefore = 0; int fragmentedBefore = 0;
+            for (int i = 0; i < layout.Table.Count; i++)
+            {
+                if (layout.Table[i].Extents.Count > 1) fragmentedBefore++;
+                foreach (var e in layout.Table.GetExtents(i)) highestBefore = Math.Max(highestBefore, e.End);
+            }
+            Execute(layout, Operation.PackAndDefrag);
+            long highestAfter = 0, data = 0; int fragmentedAfter = 0;
+            for (int i = 0; i < layout.Table.Count; i++)
+            {
+                if (layout.Table[i].Extents.Count > 1) fragmentedAfter++;
+                foreach (var e in layout.Table.GetExtents(i)) { highestAfter = Math.Max(highestAfter, e.End); data += e.Length; }
+            }
+            Assert.True(highestAfter < highestBefore, $"seed {seed}: highest cluster {highestAfter} of {highestBefore}");
+            Assert.True(fragmentedAfter <= fragmentedBefore / 4, $"seed {seed}: fragmentation");
+            // Data plus barriers below the packed end leaves little free space behind.
+            long barriersBelow = barriers.Count(lcn => lcn < highestAfter);
+            Assert.True(highestAfter - data - barriersBelow <= highestAfter / 10, $"seed {seed}: {highestAfter - data - barriersBelow} free clusters below {highestAfter}");
+        }
     }
 
     [Fact]
@@ -118,7 +185,6 @@ public sealed class RelocationPlanningTests
     [Theory]
     [InlineData(Operation.MinimumWrite)]
     [InlineData(Operation.FilesOnly)]
-    [InlineData(Operation.PackAndDefrag)]
     [InlineData(Operation.OptimizeMft)]
     [InlineData(Operation.DirectoryIndexes)]
     public void DefragPreservesALargerLaterAnchorInsteadOfRewritingIt(Operation operation)
@@ -130,7 +196,7 @@ public sealed class RelocationPlanningTests
         var moves = Execute(layout, operation);
         var move = Assert.Single(moves);
         Assert.Equal(1, move.Clusters); Assert.Equal(4, move.DestinationLcn);
-        Assert.Equal(new Extent(0, 4, 5), Assert.Single(layout.Files[0].Extents));
+        Assert.Equal(new Extent(0, 4, 5), Assert.Single(layout.Table.GetExtents(0).ToArray()));
     }
 
     [Theory]
@@ -144,14 +210,14 @@ public sealed class RelocationPlanningTests
         var moves = Execute(layout, operation);
         Assert.Contains(moves, move => move.FileIndex == 1);
         Assert.Equal(6, moves.Sum(move => move.Clusters));
-        Assert.All(layout.Files, candidate => Assert.Single(candidate.Extents));
+        for (int i = 0; i < layout.Table.Count; i++) Assert.Equal(1, layout.Table.GetExtents(i).Length);
     }
 
     [Fact]
     public void SingleFileScopeDoesNotRelocateAnUnselectedBlocker()
     {
         var layout = Layout(10, File(32, new Extent(0, 0, 4), new Extent(4, 8, 1)), File(33, new Extent(0, 4, 4)));
-        var request = Request(Operation.MinimumWrite) with { SelectedPaths = [new(layout.Files[0].Path)] };
+        var request = Request(Operation.MinimumWrite) with { SelectedPaths = [new(layout.Table.FormatPath(0))] };
         using var session = new PlanningSession();
         var plan = new LayoutPlanner().Plan(layout, request, session: session);
         Assert.Empty(plan.Moves);
@@ -190,6 +256,8 @@ public sealed class RelocationPlanningTests
     [InlineData(Operation.Alphabetical, true, true)]
     [InlineData(Operation.DirectoryLocality, false, false)]
     [InlineData(Operation.DirectoryLocality, true, true)]
+    [InlineData(Operation.PackAndDefrag, false, false)]
+    [InlineData(Operation.PackAndDefrag, true, true)]
     public void NearlyFullVolumeWithBarriersOrdersEveryFileWithoutGrowingFragmentation(Operation operation, bool scatteredSources, bool failures)
     {
         for (int seed = 0; seed < 40; seed++)
@@ -215,10 +283,17 @@ public sealed class RelocationPlanningTests
             var layout = Layout(clusters, files.OrderBy(_ => random.Next()).Select((file, index) => file with
                 { FileId = (ulong)index + 32, Path = $"V:\\{index % 7}\\{index + 32:00000}.bin" }).ToArray());
             foreach (int barrier in barriers) BitmapOperations.SetRange(layout.Bitmap, barrier, 1, true);
-            int fragmentedBefore = layout.Files.Count(file => file.Extents.Length > 1);
-            var denied = layout.Files.Where((_, index) => failures && index % 29 == 3).Select(file => file.FileId).ToHashSet();
+            int fragmentedBefore = 0;
+            var denied = new HashSet<ulong>();
+            for (int i = 0; i < layout.Table.Count; i++)
+            {
+                if (layout.Table[i].Extents.Count > 1) fragmentedBefore++;
+                if (failures && i % 29 == 3) denied.Add(layout.Table[i].FileId);
+            }
             ExecuteDenying(layout, operation, denied);
-            int fragmentedAfter = layout.Files.Count(file => file.Extents.Length > 1);
+            int fragmentedAfter = 0;
+            for (int i = 0; i < layout.Table.Count; i++)
+                if (layout.Table[i].Extents.Count > 1) fragmentedAfter++;
             // Every stream receives a placement. Only streams left without any contiguous
             // range after ordering stay split, and none becomes more fragmented.
             Assert.True(fragmentedAfter <= fragmentedBefore / 2, $"seed {seed}: {fragmentedAfter} of {fragmentedBefore} fragmented streams remain");
@@ -246,12 +321,12 @@ public sealed class RelocationPlanningTests
             bool failed = false;
             foreach (var move in plan.Moves)
             {
-                var file = layout.Files[move.FileIndex];
+                ref readonly var file = ref layout.Table[move.FileIndex];
                 if (session.BlockedFiles.Contains(file.FileId)) continue;
                 if (denied.Contains(file.FileId))
                 {
                     session.MoveRejected(move); session.BlockFile(file.FileId); failed = true;
-                    layout.Files[move.FileIndex] = file with { Flags = file.Flags | StreamFlags.Excluded };
+                    layout.Table.SetFlags(move.FileIndex, file.Flags | StreamFlags.Excluded);
                     continue;
                 }
                 LayoutMutation.Apply(layout, move);

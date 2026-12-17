@@ -21,21 +21,29 @@ public static class MapAggregator
                 : BitmapOperations.CountRange(layout.Bitmap, pos, count);
             cells[i] = new(count, occupied, 0, 0, 0, 0, 0);
         }
-        foreach (var file in layout.Files)
-            AddFile(file, cells, layout.TotalClusters, start, length);
+        var table = layout.Table;
+        for (int index = 0; index < table.Count; index++)
+        {
+            ref readonly FileEntry file = ref table[index];
+            AddExtents(table.GetExtents(index), file.Fragmented, file.Movable, file.Flags, cells, layout.TotalClusters, start, length);
+        }
     }
 
     /// <summary>Add one observed stream's classifications to an existing allocation map.</summary>
     public static void AddFile(FileLayout file, Span<MapCell> cells, long totalClusters, long start = 0, long length = 0)
+        => AddExtents(file.Extents, file.Fragmented, file.Movable, file.Flags, cells, totalClusters, start, length);
+
+    public static void AddExtents(ReadOnlySpan<Extent> extents, bool fragmented, bool movable, StreamFlags flags,
+        Span<MapCell> cells, long totalClusters, long start = 0, long length = 0)
     {
         if (cells.IsEmpty) return;
         if (length == 0) length = totalClusters - start;
         if (start < 0 || length < 0 || start > totalClusters - length) throw new ArgumentOutOfRangeException(nameof(start));
         long step = Math.Max(1, (length + cells.Length - 1) / cells.Length), end = start + length;
-        bool fragmented = file.Fragmented, metadata = (file.Flags & (StreamFlags.Metadata | StreamFlags.Directory)) != 0,
-            excluded = !file.Movable || (file.Flags & StreamFlags.Excluded) != 0;
+        bool metadata = (flags & (StreamFlags.Metadata | StreamFlags.Directory)) != 0,
+            excluded = !movable || (flags & StreamFlags.Excluded) != 0;
         if (!fragmented && !metadata && !excluded) return;
-        foreach (var extent in file.Extents)
+        foreach (var extent in extents)
         {
             if (extent.IsSparse) continue;
             long a = Math.Max(start, extent.Lcn), b = Math.Min(end, extent.End);

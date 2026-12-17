@@ -6,7 +6,7 @@ namespace Tedd.Defrag.Planning;
 public sealed class PlanningSession : IDisposable
 {
     private readonly HashSet<ulong> _blockedFiles = [];
-    private FileLayout[]? _candidateFiles;
+    private FileTable? _candidateFiles;
     private Operation _candidateOperation;
     private int[]? _candidateOrder;
     private PackPlanningState? _packPlan;
@@ -17,10 +17,10 @@ public sealed class PlanningSession : IDisposable
     public IReadOnlySet<ulong> BlockedFiles => _blockedFiles;
     public void BlockFile(ulong fileId) => _blockedFiles.Add(fileId);
 
-    internal int[]? CandidateOrder(FileLayout[] files, Operation operation) =>
+    internal int[]? CandidateOrder(FileTable files, Operation operation) =>
         ReferenceEquals(_candidateFiles, files) && _candidateOperation == operation ? _candidateOrder : null;
 
-    internal void RememberCandidateOrder(FileLayout[] files, Operation operation, ReadOnlySpan<int> order)
+    internal void RememberCandidateOrder(FileTable files, Operation operation, ReadOnlySpan<int> order)
     {
         EnsureContext(files, operation);
         _candidateFiles = files;
@@ -29,10 +29,10 @@ public sealed class PlanningSession : IDisposable
         _packPlan = null;
     }
 
-    internal FreeSpaceIndex? FreeSpace(FileLayout[] files, Operation operation) =>
+    internal FreeSpaceIndex? FreeSpace(FileTable files, Operation operation) =>
         ReferenceEquals(_candidateFiles, files) && _candidateOperation == operation ? _freeSpace : null;
 
-    internal void RememberFreeSpace(FileLayout[] files, Operation operation, FreeSpaceIndex freeSpace, ClusterRange reservedZone = default)
+    internal void RememberFreeSpace(FileTable files, Operation operation, FreeSpaceIndex freeSpace, ClusterRange reservedZone = default)
     {
         EnsureContext(files, operation);
         _candidateFiles = files;
@@ -42,10 +42,10 @@ public sealed class PlanningSession : IDisposable
         _reservedZone = reservedZone;
     }
 
-    internal PackPlanningState? PackPlan(FileLayout[] files) =>
+    internal PackPlanningState? PackPlan(FileTable files) =>
         _packPlan != null && ReferenceEquals(_candidateFiles, files) ? _packPlan : null;
 
-    internal void RememberPackPlan(FileLayout[] files, PackPlanningState plan)
+    internal void RememberPackPlan(FileTable files, PackPlanningState plan)
     {
         ResetPhysicalPlan();
         _candidateFiles = files;
@@ -102,7 +102,7 @@ public sealed class PlanningSession : IDisposable
 
     public Dictionary<(ulong Id, string Stream), ClusterRange>? CapturePlacementGoals() => RelocationPlan?.CaptureGoals();
 
-    private void EnsureContext(FileLayout[] files, Operation operation)
+    private void EnsureContext(FileTable files, Operation operation)
     {
         if (_candidateFiles == null || ReferenceEquals(_candidateFiles, files) && _candidateOperation == operation) return;
         ResetPhysicalPlan();

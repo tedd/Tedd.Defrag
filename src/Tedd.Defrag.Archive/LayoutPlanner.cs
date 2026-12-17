@@ -18,8 +18,10 @@ public sealed class LayoutPlanner
                 if (end > start) free.Reserve(start, end - start);
             }
         }
-        int[] order = Enumerable.Range(0, layout.Files.Length).ToArray();
-        Array.Sort(order, (a, b) => Compare(layout.Files[a], layout.Files[b], request.Operation));
+        var files = new FileLayout[layout.Table.Count];
+        for (int i = 0; i < files.Length; i++) files[i] = layout.Table.MaterializeFileLayout(i);
+        int[] order = Enumerable.Range(0, files.Length).ToArray();
+        Array.Sort(order, (a, b) => Compare(files[a], files[b], request.Operation));
         var moves = new List<PlannedMove>(1024);
         long remaining = request.MaxMoveBytes / layout.Volume.BytesPerCluster, planned = 0, cursor = 0;
         long chunk = Math.Max(1, 16L * 1024 * 1024 / layout.Volume.BytesPerCluster);
@@ -27,7 +29,7 @@ public sealed class LayoutPlanner
         foreach (int index in order)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var file = layout.Files[index];
+            var file = files[index];
             if (!rules.IsSelected(file.Path)) continue;
             bool metadata = (file.Flags & StreamFlags.Metadata) != 0, directory = (file.Flags & StreamFlags.Directory) != 0;
             if (request.Operation == Operation.OptimizeMft ? (file.FileId & 0xFFFFFFFFFFFF) != 0 : metadata) continue;

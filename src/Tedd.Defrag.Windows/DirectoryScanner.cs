@@ -19,7 +19,7 @@ internal sealed class DirectoryScanner
             checkpoint();
             progress(p * .1, 0, $"Reading {volume.FileSystem} allocation bitmap");
         }, token, mapProgress);
-        var files = new List<FileLayout>();
+        var table = new FileTable(volume.Root);
         var warnings = new List<string>
         {
             fileSystem.CoverageDescription,
@@ -28,7 +28,7 @@ internal sealed class DirectoryScanner
                 : $"{volume.FileSystem} observations are live. Custom relocation is unavailable; use WindowsDefrag or Automatic for Windows-managed maintenance."
         };
         var rules = new PathRules(request.SelectedPaths, request.Exclusions);
-        var pending = new Stack<IEnumerator<FileSystemInfo>>();
+        var pending = new Stack<(IEnumerator<FileSystemInfo> Enumerator, int DirIndex)>();
         long scanned = 0, skipped = 0, lastReport = -1000;
         long heapBudget = request.Resources.MemoryMiB == 0 ? long.MaxValue : request.Resources.MemoryMiB * 1024L * 1024 / 4;
         // IDs are snapshot-local keys, not native filesystem identities. Consumers
@@ -36,7 +36,7 @@ internal sealed class DirectoryScanner
         ulong nextId = 1;
         try
         {
-            OpenDirectory(new DirectoryInfo(volume.Root));
+            OpenDirectory(new DirectoryInfo(volume.Root), table.Paths.RootDir);
             while (pending.Count > 0)
             {
                 token.ThrowIfCancellationRequested(); checkpoint();
@@ -53,21 +53,29 @@ internal sealed class DirectoryScanner
                     break;
                 }
                 FileSystemInfo entry;
+                int currentDirIndex;
                 try
                 {
-                    if (!pending.Peek().MoveNext()) { pending.Pop().Dispose(); continue; }
-                    entry = pending.Peek().Current;
+                    var top = pending.Peek();
+                    if (!top.Enumerator.MoveNext()) { pending.Pop().Enumerator.Dispose(); continue; }
+                    entry = top.Enumerator.Current;
+                    currentDirIndex = top.DirIndex;
                 }
                 catch (Exception e) when (IsScanError(e))
                 {
-                    pending.Pop().Dispose(); Skip(e); continue;
+                    pending.Pop().Enumerator.Dispose(); Skip(e); continue;
                 }
                 scanned++;
                 FileLayout? observed = null;
                 try
                 {
                     if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) { skipped++; continue; }
-                    if (entry is DirectoryInfo directory) { OpenDirectory(directory); continue; }
+                    if (entry is DirectoryInfo directory)
+                    {
+                        int childDir = table.Paths.AddDirectory(currentDirIndex, directory.Name);
+                        OpenDirectory(directory, childDir);
+                        continue;
+                    }
                     using var file = NativeIo.Open(entry.FullName);
                     // The handle is opened with OPEN_REPARSE_POINT; re-check the final
                     // attributes after opening in case the directory entry changed.
@@ -103,25 +111,28 @@ internal sealed class DirectoryScanner
                     if ((attributes & (uint)FileAttributes.SparseFile) != 0) flags |= StreamFlags.Sparse;
                     if (hasSharedExtents || rules.IsExcluded(entry.FullName)) flags |= StreamFlags.Excluded;
                     if (extents.Any(e => e.IsSparse)) flags |= StreamFlags.Sparse;
-                    observed = new(nextId++, entry.FullName, "", flags, ((FileInfo)entry).Length,
-                        entry.CreationTimeUtc.Ticks, entry.LastWriteTimeUtc.Ticks, extents);
-                    files.Add(observed);
+                    ulong id = nextId++;
+                    long length = ((FileInfo)entry).Length;
+                    long created = entry.CreationTimeUtc.Ticks, modified = entry.LastWriteTimeUtc.Ticks;
+                    PathHandle pathHandle = table.Paths.AddFile(currentDirIndex, entry.Name);
+                    table.Add(id, pathHandle, StringHandle.Empty, flags, length, extents, created, modified);
+                    if (mapProgress != null) observed = new(id, entry.FullName, "", flags, length, created, modified, extents);
                 }
                 catch (Exception e) when (IsScanError(e)) { Skip(e); }
                 if (observed != null) mapProgress?.Invoke(new(totalClusters, File: observed));
             }
         }
-        finally { while (pending.TryPop(out var enumerator)) enumerator.Dispose(); }
+        finally { while (pending.TryPop(out var item)) item.Enumerator.Dispose(); }
         if (skipped > 0) warnings.Add($"{skipped:N0} entries or directory enumerations were skipped; their allocation remains represented in the volume bitmap.");
         diagnostics?.Invoke(new($"{volume.FileSystem} analysis complete", scanned, scanned, "entries", PeakWorkers: 1,
-            ElapsedMilliseconds: watch.ElapsedMilliseconds, Detail: $"{files.Count:N0} observed streams; {skipped:N0} skipped entries. File coverage is partial."));
+            ElapsedMilliseconds: watch.ElapsedMilliseconds, Detail: $"{table.Count:N0} observed streams; {skipped:N0} skipped entries. File coverage is partial."));
         progress(1, scanned, $"{volume.FileSystem} analysis complete; partial file coverage");
-        return new(volume, totalClusters, bitmap, files.ToArray(), DateTimeOffset.UtcNow, scanned, skipped, false, warnings.ToArray());
+        return new(volume, totalClusters, bitmap, table, DateTimeOffset.UtcNow, scanned, skipped, false, warnings.ToArray());
 
-        void OpenDirectory(DirectoryInfo directory)
+        void OpenDirectory(DirectoryInfo directory, int dirIndex)
         {
-            pending.Push(directory.EnumerateFileSystemInfos("*", new EnumerationOptions
-            { RecurseSubdirectories = false, IgnoreInaccessible = false, AttributesToSkip = 0, ReturnSpecialDirectories = false }).GetEnumerator());
+            pending.Push((directory.EnumerateFileSystemInfos("*", new EnumerationOptions
+            { RecurseSubdirectories = false, IgnoreInaccessible = false, AttributesToSkip = 0, ReturnSpecialDirectories = false }).GetEnumerator(), dirIndex));
         }
         void Skip(Exception error)
         {

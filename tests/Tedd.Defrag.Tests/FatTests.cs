@@ -184,7 +184,7 @@ public sealed class FatTests
             VerifyFlags.Add(verifyResult);
             var layout = new VolumeLayout(Info, 64, _bitmap, [file with { Extents = _extents.ToArray() }], DateTimeOffset.UtcNow, 1, 0, false, []);
             LayoutMutation.Apply(layout, move);
-            _extents = layout.Files[0].Extents;
+            _extents = layout.Table.GetExtents(0).ToArray();
         }
 
         public void Dispose() { }

@@ -28,7 +28,7 @@ internal sealed class RelocationPlanningState
     private readonly ClusterRange[] goalsByAddress;
     private readonly HashSet<int> constrained = [];
     private readonly Dictionary<int, Extent[]> scattered = [];
-    private readonly FileLayout[] files;
+    private readonly FileTable files;
     private readonly Action checkpoint;
     private FreeSpaceIndex free;
     private int workSinceCheckpoint;
@@ -38,19 +38,19 @@ internal sealed class RelocationPlanningState
         PathRules rules, IReadOnlySet<ulong>? blockedFiles, Action check, JobRequest? defragRequest = null,
         RelocationPlanningState? previous = null, bool packing = false)
     {
-        files = layout.Files;
+        files = layout.Table;
         // Goals from an invalidated plan stay where still feasible, so a new barrier
         // re-plans only the goals it overlaps instead of shifting completed placements.
         if (previous != null && !ReferenceEquals(previous.files, files)) previous = null;
         order = candidateOrder.AsSpan(0, count).ToArray();
-        targets = new long[files.Length]; Array.Fill(targets, -1);
-        lengths = new long[files.Length];
+        targets = new long[files.Count]; Array.Fill(targets, -1);
+        lengths = new long[files.Count];
         this.free = free;
         checkpoint = check;
         // Free clusters and eligible source clusters form the placement domain. All other
         // allocation, including unknown owners, remains an immovable barrier.
         byte[] domain = layout.Bitmap.ToArray();
-        int fileCount = files.Length;
+        int fileCount = files.Count;
         byte[] eligible = ArrayPool<byte>.Shared.Rent(Math.Max(1, fileCount));
         byte[] pinned = ArrayPool<byte>.Shared.Rent(Math.Max(1, fileCount));
         eligible.AsSpan(0, fileCount).Clear();
@@ -63,11 +63,12 @@ internal sealed class RelocationPlanningState
                 {
                     CheckWork();
                     int index = order[i];
-                    var file = files[index];
-                    if (!file.Movable || !rules.IsSelected(file.Path) || rules.IsExcluded(file.Path) || blockedFiles?.Contains(file.FileId) == true || !HasDenseVcns(file)) continue;
+                    ref readonly FileEntry file = ref files[index];
+                    ReadOnlySpan<Extent> extents = files.GetExtents(index);
+                    if (!file.Movable || !rules.IsSelected(files, index) || rules.IsExcluded(files, index) || blockedFiles?.Contains(file.FileId) == true || !HasDenseVcns(extents)) continue;
                     eligible[index] = 1;
                     long totalLen = 0;
-                    foreach (var extent in file.Extents)
+                    foreach (var extent in extents)
                     {
                         totalLen = checked(totalLen + extent.Length);
                         BitmapOperations.SetRange(domain, extent.Lcn, extent.Length, false);
@@ -80,12 +81,13 @@ internal sealed class RelocationPlanningState
                 for (int index = 0; index < fileCount; index++)
                 {
                     CheckWork();
-                    var file = files[index];
-                    if (!file.Movable || !rules.IsSelected(file.Path) || rules.IsExcluded(file.Path) || blockedFiles?.Contains(file.FileId) == true || !HasDenseVcns(file)) continue;
-                    if (!CanSupport(file, defragRequest)) continue;
+                    ref readonly FileEntry file = ref files[index];
+                    ReadOnlySpan<Extent> extents = files.GetExtents(index);
+                    if (!file.Movable || !rules.IsSelected(files, index) || rules.IsExcluded(files, index) || blockedFiles?.Contains(file.FileId) == true || !HasDenseVcns(extents)) continue;
+                    if (!CanSupport(in file, defragRequest)) continue;
                     eligible[index] = 1;
                     long totalLen = 0;
-                    foreach (var extent in file.Extents)
+                    foreach (var extent in extents)
                     {
                         totalLen = checked(totalLen + extent.Length);
                         BitmapOperations.SetRange(domain, extent.Lcn, extent.Length, false);
@@ -104,7 +106,7 @@ internal sealed class RelocationPlanningState
                 foreach (int index in unplaced)
                 {
                     pinned[index] = 1;
-                    foreach (var extent in files[index].Extents) BitmapOperations.SetRange(domain, extent.Lcn, extent.Length, true);
+                    foreach (var extent in files.GetExtents(index)) BitmapOperations.SetRange(domain, extent.Lcn, extent.Length, true);
                 }
             }
             var goalRanges = new List<ClusterRange>(order.Length);
@@ -172,12 +174,12 @@ internal sealed class RelocationPlanningState
                     if (eligible[index] == 0 || pinned[index] != 0) { constrained.Add(index); continue; }
                     if (lengths[index] == 0) continue;
                     if (targets[index] >= 0) { cursor = Math.Max(cursor, targets[index] + lengths[index]); continue; }
-                    if (defragRequest != null && files[index].Extents.Length < 2) continue;
+                    if (defragRequest != null && files[index].Extents.Count < 2) continue;
                     long target = -1, preserved = 0;
                     if (defragRequest != null)
                     {
                         var anchors = new Dictionary<long, long>();
-                        foreach (var extent in files[index].Extents)
+                        foreach (var extent in files.GetExtents(index))
                         {
                             long anchor = extent.Lcn - extent.Vcn;
                             if (anchor >= 0) anchors[anchor] = anchors.GetValueOrDefault(anchor) + extent.Length;
@@ -227,9 +229,10 @@ internal sealed class RelocationPlanningState
 
                 bool KeepInPlace(int index)
                 {
-                    foreach (var e in files[index].Extents)
+                    ReadOnlySpan<Extent> extents = files.GetExtents(index);
+                    foreach (var e in extents)
                         if (!placements.Contains(e.Lcn, e.Length)) return false;
-                    foreach (var extent in files[index].Extents) placements.Reserve(extent.Lcn, extent.Length);
+                    foreach (var extent in extents) placements.Reserve(extent.Lcn, extent.Length);
                     return true;
                 }
 
@@ -252,7 +255,7 @@ internal sealed class RelocationPlanningState
                         vcn += length;
                     }
                     // Defragmentation and packing must not spend writes on a layout that is no less fragmented.
-                    if (vcn < lengths[index] || (defragRequest != null || packing) && parts.Count >= files[index].Extents.Length)
+                    if (vcn < lengths[index] || (defragRequest != null || packing) && parts.Count >= files[index].Extents.Count)
                     {
                         foreach (var part in parts) placements.Release(part.Lcn, part.Length);
                         return false;
@@ -278,7 +281,7 @@ internal sealed class RelocationPlanningState
         if ((++workSinceCheckpoint & 1023) == 0) checkpoint();
     }
 
-    private static bool CanSupport(FileLayout file, JobRequest request)
+    private static bool CanSupport(in FileEntry file, JobRequest request)
     {
         if (file.Size < request.MinimumFileBytes || request.MaximumFileBytes > 0 && file.Size > request.MaximumFileBytes) return false;
         if ((file.Flags & StreamFlags.Metadata) != 0)
@@ -286,10 +289,10 @@ internal sealed class RelocationPlanningState
         return (file.Flags & StreamFlags.Directory) == 0 || request.Operation == Operation.DirectoryIndexes;
     }
 
-    private static bool HasDenseVcns(FileLayout file)
+    private static bool HasDenseVcns(ReadOnlySpan<Extent> extents)
     {
         long vcn = 0;
-        foreach (var extent in file.Extents)
+        foreach (var extent in extents)
         {
             if (extent.IsSparse || extent.Length <= 0 || extent.Vcn != vcn) return false;
             vcn = checked(vcn + extent.Length);
@@ -306,12 +309,13 @@ internal sealed class RelocationPlanningState
             CheckWork();
             long fileTarget = targets[index];
             if (fileTarget < 0 || constrained.Contains(index)) continue;
-            var file = files[index];
+            ref readonly FileEntry file = ref files[index];
             if (!file.Movable || blockedFiles?.Contains(file.FileId) == true)
             { constrained.Add(index); continue; }
+            ReadOnlySpan<Extent> extents = files.GetExtents(index);
             long vcnCheck = 0;
             bool dense = true;
-            foreach (var e in file.Extents)
+            foreach (var e in extents)
             {
                 if (e.IsSparse || e.Length <= 0 || e.Vcn != vcnCheck) { dense = false; break; }
                 vcnCheck = checked(vcnCheck + e.Length);
@@ -320,7 +324,7 @@ internal sealed class RelocationPlanningState
             { constrained.Add(index); continue; }
             if (!scattered.TryGetValue(index, out var goal))
             {
-                foreach (var extent in file.Extents)
+                foreach (var extent in extents)
                 {
                     long target = fileTarget + extent.Vcn;
                     if (extent.Lcn != target) Add(new(index, extent.Vcn, extent.Lcn, target, extent.Length));
@@ -329,7 +333,7 @@ internal sealed class RelocationPlanningState
             else
             {
                 int part = 0;
-                foreach (var extent in file.Extents)
+                foreach (var extent in extents)
                 {
                     // Split each source extent at goal-extent boundaries; both are ordered by VCN.
                     for (long vcn = extent.Vcn; vcn < extent.Vcn + extent.Length;)
@@ -346,9 +350,10 @@ internal sealed class RelocationPlanningState
         foreach (int index in supporting)
         {
             CheckWork();
-            var file = files[index];
-            if (!file.Movable || blockedFiles?.Contains(file.FileId) == true || !HasDenseVcns(file)) continue;
-            foreach (var extent in file.Extents) Add(new(index, extent.Vcn, extent.Lcn, -1, extent.Length));
+            ref readonly FileEntry file = ref files[index];
+            ReadOnlySpan<Extent> extents = files.GetExtents(index);
+            if (!file.Movable || blockedFiles?.Contains(file.FileId) == true || !HasDenseVcns(extents)) continue;
+            foreach (var extent in extents) Add(new(index, extent.Vcn, extent.Lcn, -1, extent.Length));
         }
         AllocationInvalid = false;
     }
@@ -617,7 +622,7 @@ internal sealed class RelocationPlanningState
     {
         var goals = new Dictionary<(ulong, string), ClusterRange>();
         foreach (int index in order)
-            if (targets[index] >= 0 && !scattered.ContainsKey(index)) goals.Add((files[index].FileId, files[index].StreamName), new(targets[index], lengths[index]));
+            if (targets[index] >= 0 && !scattered.ContainsKey(index)) goals.Add((files[index].FileId, files.FormatStreamName(index)), new(targets[index], lengths[index]));
         return goals;
     }
 }

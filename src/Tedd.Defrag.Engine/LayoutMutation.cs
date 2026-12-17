@@ -13,19 +13,10 @@ public static class LayoutMutation
     }
     public static void Apply(VolumeLayout layout, PlannedMove move)
     {
-        var file = layout.Files[move.FileIndex];
-        if (!Matches(file.Extents, move.Vcn, move.SourceLcn, move.Clusters) || BitmapOperations.CountRange(layout.Bitmap, move.DestinationLcn, move.Clusters) != 0)
+        ReadOnlySpan<Extent> extents = layout.Table.GetExtents(move.FileIndex);
+        if (!Matches(extents, move.Vcn, move.SourceLcn, move.Clusters) || BitmapOperations.CountRange(layout.Bitmap, move.DestinationLcn, move.Clusters) != 0)
             throw new InvalidOperationException("Layout update precondition failed.");
-        var updated = new List<Extent>(file.Extents.Length + 2);
-        foreach (var e in file.Extents)
-        {
-            long a = Math.Max(e.Vcn, move.Vcn), b = Math.Min(e.Vcn + e.Length, move.Vcn + move.Clusters);
-            if (a >= b) { updated.Add(e); continue; }
-            if (a > e.Vcn) updated.Add(new(e.Vcn, e.Lcn, a - e.Vcn));
-            updated.Add(new(a, move.DestinationLcn + a - move.Vcn, b - a));
-            if (b < e.Vcn + e.Length) updated.Add(new(b, e.Lcn + b - e.Vcn, e.Vcn + e.Length - b));
-        }
-        layout.Files[move.FileIndex] = file with { Extents = RawMftScanner.MergeAdjacent(updated.ToArray()) };
+        layout.Table.ApplyMove(move.FileIndex, move.Vcn, move.DestinationLcn, move.Clusters);
         BitmapOperations.SetRange(layout.Bitmap, move.SourceLcn, move.Clusters, false);
         BitmapOperations.SetRange(layout.Bitmap, move.DestinationLcn, move.Clusters, true);
     }
