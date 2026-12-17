@@ -14,17 +14,20 @@ internal sealed class PackPlanningState
     private readonly FileTable files;
     private readonly PackSource[] sources;
     private readonly ClusterRange[] destinations;
+    private readonly IReadOnlySet<ulong>? blockedFiles;
+    private PriorityQueue<ClusterRange, long>? releasedDestinations;
     private int sourceIndex;
     private long sourceRemaining;
     private int destinationIndex;
     private long destinationOffset;
 
     private PackPlanningState(FileTable files, PackSource[] sources, ClusterRange[] destinations,
-        int filesConsidered, int filesBlocked)
+        IReadOnlySet<ulong>? blockedFiles, int filesConsidered, int filesBlocked)
     {
         this.files = files;
         this.sources = sources;
         this.destinations = destinations;
+        this.blockedFiles = blockedFiles;
         sourceIndex = sources.Length - 1;
         FilesConsidered = filesConsidered;
         FilesBlocked = filesBlocked;
@@ -85,48 +88,102 @@ internal sealed class PackPlanningState
             }
             if (position != sources.Length) Array.Resize(ref sources, position);
             PackSourceRadixSort.Sort(sources, maxLcn, sortProgress, checkpoint, cancellationToken);
-            return new(files, sources, destinations, considered, blocked);
+            return new(files, sources, destinations, blockedFiles, considered, blocked);
         }
         finally { ArrayPool<byte>.Shared.Return(eligible); }
+    }
+
+    public void ReleaseDestination(long start, long length)
+    {
+        if (length <= 0) return;
+        releasedDestinations ??= new PriorityQueue<ClusterRange, long>();
+        releasedDestinations.Enqueue(new ClusterRange(start, length), start);
     }
 
     public MovePlan NextBatch(long maximumClusters, long chunkClusters, int maximumMoves)
     {
         using var moves = new PooledBuffer<PlannedMove>(maximumMoves);
         long planned = 0;
-        while (sourceIndex >= 0 && destinationIndex < destinations.Length && maximumClusters > 0 && moves.Count < maximumMoves)
+        while (sourceIndex >= 0 && maximumClusters > 0 && moves.Count < maximumMoves)
         {
             ref readonly var source = ref sources[sourceIndex];
-            if (sourceRemaining == 0) sourceRemaining = source.Length;
-            var destination = destinations[destinationIndex];
-            long target = destination.Start + destinationOffset;
+            ref readonly FileEntry file = ref files[source.FileIndex];
+            if ((file.Flags & StreamFlags.Excluded) != 0 || blockedFiles?.Contains(file.FileId) == true)
+            {
+                sourceRemaining = 0;
+                sourceIndex--;
+                continue;
+            }
+            if (!TryPeekNextDestination(out long target, out long available, out bool fromReleased)) break;
 
-            // Sources are globally descending. If the earliest original hole is not
-            // below this source, it cannot be used by any remaining source either.
+            // Sources are globally descending and destinations are globally ascending.
+            // If the earliest available hole is not below this source, it cannot be used
+            // by any remaining source either.
             if (target >= source.Lcn) break;
 
-            long count = Math.Min(Math.Min(chunkClusters, sourceRemaining), maximumClusters);
-            count = Math.Min(count, destination.Length - destinationOffset);
-            if (count <= 0) throw new InvalidOperationException("Pack cursor failed to make progress.");
+            if (sourceRemaining == 0) sourceRemaining = source.Length;
+            long count;
+            if (fromReleased)
+            {
+                var recycled = releasedDestinations!.Dequeue();
+                long rangeStart = recycled.Start, rangeLength = recycled.Length;
+                while (releasedDestinations.TryPeek(out var adjacent, out _) && adjacent.Start == rangeStart + rangeLength)
+                {
+                    releasedDestinations.Dequeue();
+                    rangeLength += adjacent.Length;
+                }
+                count = Math.Min(Math.Min(chunkClusters, sourceRemaining), Math.Min(maximumClusters, rangeLength));
+                if (count <= 0) throw new InvalidOperationException("Pack cursor failed to make progress.");
+                if (count < rangeLength)
+                    releasedDestinations.Enqueue(new ClusterRange(rangeStart + count, rangeLength - count), rangeStart + count);
+            }
+            else
+            {
+                count = Math.Min(Math.Min(chunkClusters, sourceRemaining), Math.Min(maximumClusters, available));
+                if (count <= 0) throw new InvalidOperationException("Pack cursor failed to make progress.");
+                destinationOffset += count;
+                if (destinationOffset == destinations[destinationIndex].Length)
+                {
+                    destinationIndex++;
+                    destinationOffset = 0;
+                }
+            }
 
             long sourceLcn = source.Lcn + sourceRemaining - count;
             long sourceVcn = source.Vcn + sourceRemaining - count;
-            ref readonly FileEntry file = ref files[source.FileIndex];
             moves.Add(new(file.FileId, source.FileIndex, sourceVcn, sourceLcn, target, count));
             planned += count;
             maximumClusters -= count;
             sourceRemaining -= count;
-            destinationOffset += count;
 
             if (sourceRemaining == 0) sourceIndex--;
-            if (destinationOffset == destination.Length)
-            {
-                destinationIndex++;
-                destinationOffset = 0;
-            }
         }
         return new(moves.ToArray(), planned, FilesConsidered, FilesBlocked,
-            "Tail-to-hole pack plan. Physical source and destination cursors persist across execution windows; only failed moves require reconstruction.");
+            "Tail-to-hole pack plan. Physical source and destination cursors persist across execution windows; rejected destinations are recycled in physical order.");
+    }
+
+    private bool TryPeekNextDestination(out long start, out long length, out bool fromReleased)
+    {
+        bool hasOriginal = destinationIndex < destinations.Length;
+        long originalStart = hasOriginal ? destinations[destinationIndex].Start + destinationOffset : long.MaxValue;
+        ClusterRange recycled = default;
+        bool hasReleased = releasedDestinations is { Count: > 0 } && releasedDestinations.TryPeek(out recycled, out _);
+        if (!hasOriginal && !hasReleased)
+        {
+            start = 0; length = 0; fromReleased = false;
+            return false;
+        }
+        if (hasReleased && (!hasOriginal || recycled.Start <= originalStart))
+        {
+            start = recycled.Start;
+            length = recycled.Length;
+            fromReleased = true;
+            return true;
+        }
+        start = originalStart;
+        length = destinations[destinationIndex].Length - destinationOffset;
+        fromReleased = false;
+        return true;
     }
 
     private readonly record struct PackSource(int FileIndex, long Vcn, long Lcn, long Length);

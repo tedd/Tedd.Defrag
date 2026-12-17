@@ -59,7 +59,8 @@ internal static class MoveScheduler
         var waitScratch = new Task[depth];
         int lowWater = Math.Max(depth * 2, 16);
         int refillBatch = Math.Clamp(depth * 16, 64, 512);
-        int finished = 0, peak = 0, totalEnqueued = 0;
+        int maxQueuedMoves = Math.Max(refillBatch * 2, depth * 32);
+        int finished = 0, peak = 0, totalEnqueued = 0, queuedMoves = 0;
         bool exhaustedSinceLastCompletion = false;
 
         EnqueueMoves(initialMoves);
@@ -70,7 +71,7 @@ internal static class MoveScheduler
             {
                 checkpoint();
                 bool stopRefill = shouldStopRefill?.Invoke() == true;
-                if (!stopRefill && !exhaustedSinceLastCompletion && readyLanes.Count < lowWater)
+                if (!stopRefill && !exhaustedSinceLastCompletion && readyLanes.Count < lowWater && queuedMoves < maxQueuedMoves)
                 {
                     var more = refill(refillBatch);
                     if (more.Length > 0) EnqueueMoves(more);
@@ -132,6 +133,7 @@ internal static class MoveScheduler
                 {
                     while (lane.TryDequeue(out var unstarted))
                     {
+                        queuedMoves--;
                         try { skip(unstarted); }
                         catch (Exception e) { drainError ??= e; }
                     }
@@ -149,6 +151,7 @@ internal static class MoveScheduler
             {
                 var move = batch[i];
                 totalEnqueued++;
+                queuedMoves++;
                 if (!lanes.TryGetValue(move.FileId, out var lane))
                 {
                     lane = new Queue<PlannedMove>(4);
@@ -174,6 +177,7 @@ internal static class MoveScheduler
                 lanes.Remove(fileId);
                 return;
             }
+            queuedMoves--;
             checkpoint();
             if (!prepare(move))
             {
@@ -181,10 +185,12 @@ internal static class MoveScheduler
                 finished++;
                 while (lane.TryDequeue(out var skipped))
                 {
+                    queuedMoves--;
                     skip?.Invoke(skipped);
                     finished++;
                 }
                 lanes.Remove(fileId);
+                exhaustedSinceLastCompletion = false;
                 return;
             }
             activeFiles.Add(fileId);

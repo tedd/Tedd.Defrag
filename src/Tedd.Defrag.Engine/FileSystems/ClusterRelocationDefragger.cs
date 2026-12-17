@@ -205,9 +205,10 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
                 // Rebuild them from the verified bitmap before continuing.
                 session.InvalidateAllocationPlan(request.Operation);
             }
-            else if (failedMoves > failuresBeforeBatch && (depth == 1 || replanRequired))
+            else if (failedMoves > failuresBeforeBatch)
             {
-                // Reconstruct reservations for every skipped move while retaining final targets.
+                // Reconstruct reservations for every rejected/skipped move (e.g. freed low-LCN
+                // pack holes that earlier sources already bypassed) while retaining final targets.
                 session.InvalidateAllocationPlan(request.Operation);
             }
             else if (depth > 1 && !replanRequired)

@@ -102,6 +102,7 @@ public sealed class PlanningSession : IDisposable
         ReleaseInFlight(move.FileId);
         RelocationPlan?.MoveAborted(move);
         _freeSpace?.Release(move.DestinationLcn, move.Clusters);
+        _packPlan?.ReleaseDestination(move.DestinationLcn, move.Clusters);
     }
     public void MoveFailed(PlannedMove move)
     {

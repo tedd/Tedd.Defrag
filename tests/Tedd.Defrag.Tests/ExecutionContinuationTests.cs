@@ -851,6 +851,95 @@ public sealed class ExecutionContinuationTests
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
 
+    [Fact]
+    public void StreamingPackRecyclesRejectedDestinationsAndConsolidatesTrailingFreeSpace()
+    {
+        // Large files near the end fail preflight (MovePreconditionException), which previously
+        // leaked all their reserved low-LCN destinations and caused streaming pack to give up early.
+        const int totalClusters = 80_000;
+        const int chunkClusters = 4_096; // 16 MiB at 4 KiB clusters
+        var files = new List<FileLayout>();
+        ulong nextId = 32;
+
+        // 100 movable files (200 clusters each = 20,000 clusters) scattered in the upper half.
+        for (int i = 0; i < 100; i++)
+            files.Add(File(nextId++, [new(0, 20_000 + i * 350, 200)]));
+
+        // 4 large multi-chunk files near the tail (3 chunks = 12,288 clusters each) that reject preflight.
+        var rejectedIds = new HashSet<ulong>();
+        long tailStart = 56_000;
+        for (int i = 0; i < 4; i++)
+        {
+            ulong id = nextId++;
+            rejectedIds.Add(id);
+            files.Add(File(id, [new(0, tailStart + i * (chunkClusters + 100), chunkClusters)]));
+        }
+
+        // Also place 20 movable files between the rejected tail files and the end.
+        for (int i = 0; i < 20; i++)
+            files.Add(File(nextId++, [new(0, 74_000 + i * 250, 100)]));
+
+        var volume = Volume(totalClusters, files.ToArray());
+        volume.BeforeMove = (file, _) =>
+        {
+            if (rejectedIds.Contains(file.FileId))
+                throw new MovePreconditionException("File is locked by another process.");
+        };
+
+        var request = Request(Operation.Pack) with
+        {
+            Resources = Request(Operation.Pack).Resources with { MoveQueueDepth = 16 }
+        };
+
+        var result = Run(volume, request);
+
+        Assert.Equal(JobState.Partial, result.State);
+        Assert.Equal(rejectedIds.Count, result.FailedMoves);
+        // Every movable cluster (20,000 + 2,000 = 22,000) must pack tightly into [0..22,000),
+        // leaving the upper region free except for the 4 immovable/rejected tail files.
+        long movableClusters = 100 * 200 + 20 * 100;
+        Assert.Equal(movableClusters, BitmapOperations.CountRange(volume.Layout.Bitmap, 0, movableClusters));
+        Assert.Equal(0, BitmapOperations.CountRange(volume.Layout.Bitmap, movableClusters, tailStart - movableClusters));
+        Assert.Equal(0, BitmapOperations.CountRange(volume.Layout.Bitmap, 74_000, totalClusters - 74_000));
+    }
+
+    [Fact]
+    public void StreamingPackStopsPlanningBlockedMultiChunkFileAndBoundsQueuedMoves()
+    {
+        const int totalClusters = 120_000;
+        const int chunkClusters = 4_096;
+        // One huge file (10 chunks = 40,960 clusters) at the tail that fails preflight,
+        // plus movable files below it.
+        ulong blockedId = 32;
+        var files = new List<FileLayout>
+        {
+            File(blockedId, [new(0, 70_000, chunkClusters * 10)])
+        };
+        for (int i = 0; i < 40; i++)
+            files.Add(File((ulong)(33 + i), [new(0, 30_000 + i * 500, 200)]));
+
+        var volume = Volume(totalClusters, files.ToArray());
+        volume.BeforeMove = (file, _) =>
+        {
+            if (file.FileId == blockedId)
+                throw new MovePreconditionException("Source extent changed since planning.");
+        };
+
+        var request = Request(Operation.Pack) with
+        {
+            Resources = Request(Operation.Pack).Resources with { MoveQueueDepth = 16 }
+        };
+
+        var result = Run(volume, request);
+
+        Assert.Equal(JobState.Partial, result.State);
+        Assert.Equal(1, result.FailedMoves);
+        Assert.Single(volume.Attempts, m => m.FileId == blockedId);
+        // All 40 movable files (8,000 clusters) must be packed at [0..8,000), leaving [8,000..70,000) completely free.
+        Assert.Equal(8_000, BitmapOperations.CountRange(volume.Layout.Bitmap, 0, 8_000));
+        Assert.Equal(0, BitmapOperations.CountRange(volume.Layout.Bitmap, 8_000, 70_000 - 8_000));
+    }
+
     private static JobRequest Request(Operation operation) => new()
     {
         Volume = "V:\\", Operation = operation, Preview = false, MinimumFragments = 2,
