@@ -286,6 +286,7 @@ public sealed class LayoutPlanner
             {
                 if (extents.Length < 2) continue;
                 long anchorTarget = -1, anchorClusters = 0;
+                bool deferCurrentFile = false;
                 if (extents.Length > 1)
                 {
                     int anchorCount = 0;
@@ -342,7 +343,8 @@ public sealed class LayoutPlanner
                                 if (!free.Contains(anchor + extent.Vcn, extent.Length)) { fits = false; break; }
                                 required += (extent.Length - 1) / chunk + 1;
                             }
-                            if (!fits || required > maximumMoves - moves.Count) continue;
+                            if (!fits) continue;
+                            if (moves.Count > 0 && required > maximumMoves - moves.Count) { deferCurrentFile = true; break; }
                             anchorTarget = anchor; anchorClusters = preserved; break;
                         }
                     }
@@ -358,10 +360,17 @@ public sealed class LayoutPlanner
                                 if (!free.Contains(anchor + extent.Vcn, extent.Length)) { fits = false; break; }
                                 required += (extent.Length - 1) / chunk + 1;
                             }
-                            if (!fits || required > maximumMoves - moves.Count) continue;
+                            if (!fits) continue;
+                            if (moves.Count > 0 && required > maximumMoves - moves.Count) { deferCurrentFile = true; break; }
                             anchorTarget = anchor; anchorClusters = preserved; break;
                         }
                     }
+                }
+                if (deferCurrentFile)
+                {
+                    if (session != null && orderCount > 0) session.CandidateCursor = position;
+                    reachedLimit = true;
+                    break;
                 }
                 if (anchorTarget >= 0 && anchorClusters > 0)
                 {
@@ -376,7 +385,13 @@ public sealed class LayoutPlanner
                     long target = free.FindFirstFit(total);
                     long requiredMoves = 0;
                     foreach (var extent in extents) requiredMoves += (extent.Length - 1) / chunk + 1;
-                    if (target < 0 || requiredMoves > maximumMoves - moves.Count) { blocked++; continue; }
+                    if (target < 0) { blocked++; continue; }
+                    if (moves.Count > 0 && requiredMoves > maximumMoves - moves.Count)
+                    {
+                        if (session != null && orderCount > 0) session.CandidateCursor = position;
+                        reachedLimit = true;
+                        break;
+                    }
                     foreach (var extent in extents) MoveExtent(extent, ref target);
                 }
                 else blocked++;
@@ -489,7 +504,17 @@ internal sealed class PooledBuffer<T>(int capacity) : IDisposable
     public int Count { get; private set; }
     public T[] Array => _data;
     public Span<T> Span => _data.AsSpan(0, Count);
-    public void Add(T value) => _data[Count++] = value;
+    public void Add(T value)
+    {
+        if (Count == _data.Length)
+        {
+            var larger = ArrayPool<T>.Shared.Rent(checked(_data.Length * 2));
+            _data.AsSpan(0, Count).CopyTo(larger);
+            ArrayPool<T>.Shared.Return(_data, System.Runtime.CompilerServices.RuntimeHelpers.IsReferenceOrContainsReferences<T>());
+            _data = larger;
+        }
+        _data[Count++] = value;
+    }
     public T[] ToArray() => Span.ToArray();
     public void Dispose() { ArrayPool<T>.Shared.Return(_data, System.Runtime.CompilerServices.RuntimeHelpers.IsReferenceOrContainsReferences<T>()); _data = []; Count = 0; }
 }

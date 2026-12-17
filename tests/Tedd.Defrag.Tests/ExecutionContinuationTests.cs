@@ -940,6 +940,90 @@ public sealed class ExecutionContinuationTests
         Assert.Equal(0, BitmapOperations.CountRange(volume.Layout.Bitmap, 8_000, 70_000 - 8_000));
     }
 
+    [Theory]
+    [InlineData(Operation.MinimumWrite)]
+    [InlineData(Operation.FilesOnly)]
+    public void StreamingDefragHandlesFilesExceedingStreamingBatchSlice(Operation operation)
+    {
+        // A file with 350 extents requires > 256 moves (the streaming slice at MoveQueueDepth = 16).
+        // Previously LayoutPlanner skipped it as blocked whenever requiredMoves > maximumMoves - moves.Count.
+        const int totalClusters = 10_000;
+        var bigExtents = Enumerable.Range(0, 350).Select(i => new Extent(i, 100 + i * 2, 1)).ToArray();
+        var files = new List<FileLayout> { File(32, bigExtents) };
+        for (int i = 0; i < 30; i++)
+            files.Add(File((ulong)(33 + i), [new(0, 1_000 + i * 6, 1), new(1, 1_003 + i * 6, 1)]));
+
+        var volume = Volume(totalClusters, files.ToArray());
+        var request = Request(operation) with
+        {
+            Resources = Request(operation).Resources with { MoveQueueDepth = 16 }
+        };
+
+        var result = Run(volume, request);
+
+        Assert.Equal(JobState.Completed, result.State);
+        Assert.Equal(0, result.FailedMoves);
+        for (int i = 0; i < volume.Layout.Table.Count; i++)
+            Assert.Equal(1, volume.Layout.Table.GetExtents(i).Length);
+    }
+
+    [Theory]
+    [InlineData(Operation.MinimumWrite)]
+    [InlineData(Operation.FilesOnly)]
+    [InlineData(Operation.PackAndDefrag)]
+    [InlineData(Operation.Alphabetical)]
+    [InlineData(Operation.PrepareShrink)]
+    public void StreamingAlgorithmsFinishEligibleWorkAfterPreflightRejections(Operation operation)
+    {
+        const int totalClusters = 8_000;
+        const int shrinkBoundary = 4_000;
+        var files = new List<FileLayout>();
+        for (int i = 0; i < 60; i++)
+            files.Add(File((ulong)(32 + i), [new(0, 4_200 + i * 20, 4), new(4, 4_210 + i * 20, 4)]));
+
+        var rejectedIds = new HashSet<ulong> { 32, 45, 60, 80 };
+        var volume = Volume(totalClusters, files.ToArray());
+        volume.BeforeMove = (file, _) =>
+        {
+            if (rejectedIds.Contains(file.FileId))
+                throw new MovePreconditionException("File locked during preflight.");
+        };
+
+        var request = Request(operation) with
+        {
+            ShrinkBoundaryBytes = operation == Operation.PrepareShrink ? shrinkBoundary * 4096L : 0,
+            Resources = Request(operation).Resources with { MoveQueueDepth = 16 }
+        };
+
+        var result = Run(volume, request);
+
+        Assert.Equal(JobState.Partial, result.State);
+        Assert.Equal(rejectedIds.Count, result.FailedMoves);
+        for (int i = 0; i < volume.Layout.Table.Count; i++)
+        {
+            var entry = volume.Layout.Table[i];
+            if (rejectedIds.Contains(entry.FileId)) continue;
+            var extents = volume.Layout.Table.GetExtents(i);
+            if (operation == Operation.PrepareShrink)
+            {
+                foreach (var e in extents)
+                    Assert.True(e.End <= shrinkBoundary, $"File {entry.FileId} still has extent ending at {e.End} > {shrinkBoundary}");
+            }
+            else
+            {
+                Assert.Equal(1, extents.Length);
+            }
+        }
+        if (operation == Operation.PackAndDefrag)
+        {
+            long movableClusters = (60 - rejectedIds.Count) * 8;
+            // Preserved goals keep already-placed files from shifting when a rejected file leaves a hole,
+            // so all movable clusters pack within the initial 60-file prefix [0..480).
+            Assert.Equal(movableClusters, BitmapOperations.CountRange(volume.Layout.Bitmap, 0, 60 * 8));
+            Assert.Equal(0, BitmapOperations.CountRange(volume.Layout.Bitmap, 60 * 8, 4_200 - 60 * 8));
+        }
+    }
+
     private static JobRequest Request(Operation operation) => new()
     {
         Volume = "V:\\", Operation = operation, Preview = false, MinimumFragments = 2,
