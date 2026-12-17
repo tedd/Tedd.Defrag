@@ -123,11 +123,13 @@ public sealed class ExecutionContinuationTests
         Assert.Single(volume.Attempts, move => move.FileId == 32);
     }
 
-    [Fact]
-    public void RelocationJobsDoNotInspectCompressionInventory()
+    [Theory]
+    [InlineData(Operation.Analyze)]
+    [InlineData(Operation.Alphabetical)]
+    public void JobsWithoutCompressionTargetsDoNotInspectCompressionInventory(Operation operation)
     {
         var volume = ManyFiles(3);
-        var request = Request(Operation.Alphabetical);
+        var request = Request(operation);
         string root = Path.Combine(Path.GetTempPath(), "Tedd.Defrag.Tests", Guid.NewGuid().ToString("N"));
         try
         {

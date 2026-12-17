@@ -341,7 +341,7 @@ public sealed class JobExecutor
             {
                 BuildMap(observed);
                 if (compressionObservedAt.HasValue) return observed;
-                if (request.Operation != Operation.Analyze && request.CompressionTargets.Length == 0) return observed;
+                if (request.CompressionTargets.Length == 0) return observed;
                 if (!volume.FileSystem.SupportsCompression)
                 {
                     compressionInventory = CompressionInventoryResult.Empty;

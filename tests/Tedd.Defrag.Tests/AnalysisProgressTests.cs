@@ -53,7 +53,12 @@ public sealed class AnalysisProgressTests
     public void InventoryCheckpointsPublishElapsedTimeAndHonorCancellation(bool cancel)
     {
         var layout = SyntheticVolume.Create();
-        var request = new JobRequest { Volume = layout.Volume.Root, Resources = new() { AcOnly = false, MapCells = 256 } };
+        var request = new JobRequest
+        {
+            Volume = layout.Volume.Root,
+            CompressionTargets = [new(new PathRule(@"V:\Data"), CompressionMode.Xpress4K)],
+            Resources = new() { AcOnly = false, MapCells = 256 }
+        };
         string root = Path.Combine(Path.GetTempPath(), "Tedd.Defrag.Tests", Guid.NewGuid().ToString("N"));
         using var cancellation = new CancellationTokenSource();
         bool inspected = false;
@@ -61,7 +66,9 @@ public sealed class AnalysisProgressTests
         {
             var store = new JobStore(root);
             store.SaveRequest(request);
-            new JobExecutor(store, _ => new ScannedVolume(layout), readCompressionInventory: (_, checkpoint, _) =>
+            new JobExecutor(store, _ => new ScannedVolume(layout),
+                runCompression: (_, _, _, _, _) => CompressionResult.Empty,
+                readCompressionInventory: (_, checkpoint, _) =>
             {
                 var before = store.ReadSnapshot(request.Id)!;
                 Assert.Equal("Inspecting compressed files", before.Diagnostics!.Scan!.Phase);

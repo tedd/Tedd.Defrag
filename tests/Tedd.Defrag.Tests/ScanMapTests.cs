@@ -77,13 +77,7 @@ public sealed class ScanMapTests
                 if (cancel) throw new OperationCanceledException();
             });
             new JobExecutor(store, _ => volume, readCompressionInventory: (_, _, _) =>
-            {
-                var current = Assert.IsType<JobSnapshot>(store.ReadSnapshot(request.Id));
-                Assert.Equal(JobState.Scanning, current.State);
-                Assert.Null(current.ObservedAt);
-                Assert.All(current.Map!, c => Assert.Equal(0, c.Unknown));
-                return CompressionInventoryResult.Empty;
-            }).Run(request, default);
+                throw new InvalidOperationException("Unexpected compression inspection")).Run(request, default);
 
             var final = Assert.IsType<JobSnapshot>(store.ReadSnapshot(request.Id));
             Assert.Equal(cancel ? JobState.Cancelled : JobState.Completed, final.State);
