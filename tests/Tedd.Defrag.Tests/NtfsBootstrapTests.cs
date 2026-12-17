@@ -118,6 +118,53 @@ public class NtfsBootstrapTests
         return bytes;
     }
 
+    [Theory]
+    [InlineData(new byte[] { 1, 2 }, false)] // Win32 name plus a separate 8.3 DOS name.
+    [InlineData(new byte[] { 3 }, false)]    // Combined Win32 & DOS name.
+    [InlineData(new byte[] { 1, 1 }, true)]  // Two hard links.
+    [InlineData(new byte[] { 1, 2, 3 }, true)]
+    [InlineData(new byte[] { 0, 1 }, true)]  // POSIX names are links.
+    public void DosShortNamesAreNotHardLinks(byte[] namespaces, bool hardLinked)
+    {
+        byte[] record = NamedRecord(namespaces);
+        Assert.True(NtfsRecordParser.TryParseFileSystemRecord(record, 100, 1000, out var parsed));
+        Assert.Equal(namespaces.Length, parsed!.LinkCount);
+        Assert.Equal(namespaces.Length, parsed.Names.Length);
+        Assert.Equal(hardLinked, (parsed.Flags & StreamFlags.HardLinked) != 0);
+    }
+
+    private static byte[] NamedRecord(byte[] namespaces)
+    {
+        const int size = 1024;
+        var bytes = new byte[size]; "FILE"u8.CopyTo(bytes);
+        int count = size / 512 + 1, offset = (48 + count * 2 + 7) & ~7;
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(4), 48);
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(6), (ushort)count);
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(16), 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(18), (ushort)namespaces.Length);
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(20), (ushort)offset);
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(22), 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(28), size);
+        for (int index = 0; index < namespaces.Length; index++)
+        {
+            string name = namespaces[index] == 2 ? "LONGNA~1.TXT" : $"long file name {index}.txt";
+            int valueLength = 66 + name.Length * 2, length = (24 + valueLength + 7) & ~7;
+            var attribute = bytes.AsSpan(offset, length);
+            BinaryPrimitives.WriteUInt32LittleEndian(attribute, 0x30);
+            BinaryPrimitives.WriteUInt32LittleEndian(attribute[4..], (uint)length);
+            BinaryPrimitives.WriteUInt32LittleEndian(attribute[16..], (uint)valueLength);
+            BinaryPrimitives.WriteUInt16LittleEndian(attribute[20..], 24);
+            var value = attribute[24..];
+            BinaryPrimitives.WriteUInt64LittleEndian(value, 5);
+            value[64] = (byte)name.Length; value[65] = namespaces[index];
+            System.Text.Encoding.Unicode.GetBytes(name).CopyTo(value[66..]);
+            offset += length;
+        }
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(offset), uint.MaxValue);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(24), (uint)(offset + 8));
+        return bytes;
+    }
+
     private static byte[] RestoredRecord(int size = 1024)
     {
         var bytes = new byte[size]; "FILE"u8.CopyTo(bytes);
