@@ -5,7 +5,7 @@
       <Border Grid.RowSpan="2" Stroke="{DynamicResource SidebarLine}" Background="{DynamicResource Sidebar}" Padding="20,28,16,18" StrokeShape="Rectangle">
         <Grid RowDefinitions="Auto,Auto,Auto,*,Auto" RowSpacing="28">
           <VerticalStackLayout Spacing="5"><Label Text="▦  TEDD" FontSize="10" CharacterSpacing="1" TextColor="{DynamicResource SidebarText}" /><Label Text="DEFRAG" FontSize="27" FontAttributes="Bold" CharacterSpacing="3" TextColor="{DynamicResource Accent}" /></VerticalStackLayout>
-          <VerticalStackLayout Grid.Row="1" Spacing="7"><Button x:Name="OverviewButton" Text="◉   Overview" Clicked="OnOverview" BackgroundColor="{DynamicResource NavSelected}" TextColor="{DynamicResource Accent}" /><Button Text="≡   Activity &amp; history" Clicked="OnHistory" BackgroundColor="Transparent" /><Button x:Name="SettingsButton" Text="⚙   Settings" Clicked="OnSettings" BackgroundColor="Transparent" /></VerticalStackLayout>
+          <VerticalStackLayout Grid.Row="1" Spacing="7"><Button x:Name="OverviewButton" Text="◉   Overview" Clicked="OnOverview" BackgroundColor="{DynamicResource NavSelected}" TextColor="{DynamicResource Accent}" /><Button Text="≡   Activity &amp; history" Clicked="OnHistory" BackgroundColor="Transparent" /><Button x:Name="CleanupButton" Text="⌫   Clean up" Clicked="OnCleanup" BackgroundColor="Transparent" /><Button x:Name="SettingsButton" Text="⚙   Settings" Clicked="OnSettings" BackgroundColor="Transparent" /></VerticalStackLayout>
           <VerticalStackLayout Grid.Row="2" Spacing="12"><Label Text="YOUR VOLUMES" Style="{StaticResource Caption}" /><VerticalStackLayout x:Name="VolumesPanel" Spacing="8" /><Button Text="↻  Refresh volumes" Clicked="OnRefreshVolumes" BackgroundColor="Transparent" TextColor="{DynamicResource SubtleText}" FontSize="11" /></VerticalStackLayout>
           <Border Grid.Row="4" Stroke="{DynamicResource NoticeLine}" Background="{DynamicResource NoticeSurface}" StrokeShape="RoundRectangle 10" Padding="12"><VerticalStackLayout Spacing="6"><Label Text="Administrator mode" FontFamily="OpenSansSemibold" TextColor="{DynamicResource Accent}" /><Label Text="Volume analysis and maintenance require administrator access." FontSize="11" TextColor="{DynamicResource NoticeText}" LineHeight="1.3" /></VerticalStackLayout></Border>
         </Grid>
@@ -186,6 +186,26 @@
               </VerticalStackLayout>
             </VerticalStackLayout></Border>
           </Grid>
+        </VerticalStackLayout>
+      </ScrollView>
+
+      <ScrollView x:Name="CleanupContent" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,28,0,18" IsVisible="False">
+        <VerticalStackLayout Spacing="20">
+          <VerticalStackLayout Spacing="7"><Label Text="CLEAN UP" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" /><Label Text="Remove temporary and cached files." FontSize="30" FontAttributes="Bold" /><Label Text="Fewer files make analysis and defragmentation faster. Select the items to remove, then scan for an estimate or clean now." FontSize="12" TextColor="{DynamicResource Muted}" /></VerticalStackLayout>
+          <Border Style="{StaticResource Card}"><VerticalStackLayout Spacing="13">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="24">
+              <VerticalStackLayout Spacing="4"><Label Text="Run this cleanup before defrag" FontSize="17" FontFamily="OpenSansSemibold" /><Label Text="Before each run that changes the disk, remove the selected items. Browser items are skipped while the browser runs." FontSize="11" TextColor="{DynamicResource Muted}" LineHeight="1.3" /></VerticalStackLayout>
+              <Switch x:Name="CleanupBeforeDefragSwitch" Grid.Column="1" VerticalOptions="Center" Toggled="OnCleanupBeforeDefragToggled" />
+            </Grid>
+            <BoxView HeightRequest="1" Color="{DynamicResource Line}" />
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+              <VerticalStackLayout Spacing="3" VerticalOptions="Center"><Label x:Name="CleanupSummary" Text="Not scanned" FontSize="15" FontFamily="OpenSansSemibold" /><Label x:Name="CleanupStatus" Text="Scan to estimate the space to recover." FontSize="11" TextColor="{DynamicResource Muted}" LineBreakMode="MiddleTruncation" MaxLines="2" /></VerticalStackLayout>
+              <Button x:Name="CleanupScanButton" Grid.Column="1" Text="Scan" Clicked="OnCleanupScan" BackgroundColor="{DynamicResource ActionButton}" VerticalOptions="Center" />
+              <Button x:Name="CleanupRunButton" Grid.Column="2" Text="Clean selected  →" Clicked="OnCleanupRun" BackgroundColor="{DynamicResource Accent}" TextColor="{DynamicResource PrimaryText}" VerticalOptions="Center" />
+            </Grid>
+            <ProgressBar x:Name="CleanupProgress" Progress="0" ProgressColor="{DynamicResource Accent}" BackgroundColor="{DynamicResource Track}" HeightRequest="3" IsVisible="False" />
+          </VerticalStackLayout></Border>
+          <VerticalStackLayout x:Name="CleanupCategories" Spacing="16" />
         </VerticalStackLayout>
       </ScrollView>
 

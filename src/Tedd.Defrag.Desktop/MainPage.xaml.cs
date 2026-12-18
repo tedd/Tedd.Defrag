@@ -110,6 +110,7 @@ public partial class MainPage : ContentPage
         CompressionModePicker.SelectedIndex = 1;
         InitializeInputs();
         RestoreSettings();
+        RestoreCleanupSettings();
         _settingsLoaded = true;
         foreach (Switch toggle in new[] { IdleSwitch, AcSwitch, BackgroundSwitch })
             toggle.Toggled += OnSettingsValueChanged;
@@ -625,7 +626,7 @@ public partial class MainPage : ContentPage
         UpdateInputApplicability();
         if (InvalidInput(operation) is { } invalid)
         {
-            ShowSettings(true); AdvancedPanel.IsVisible = true; invalid.Focus(); return;
+            ShowPage(PageView.Settings); AdvancedPanel.IsVisible = true; invalid.Focus(); return;
         }
         _submitting = true; UpdateVolumeActions();
         try
@@ -647,7 +648,10 @@ public partial class MainPage : ContentPage
                     details += $"\n\n{request.CompressionTargets.Length:N0} compression target rules will be applied before the MFT is read. Compression can rewrite each matched file; {request.CompressionExcludedExtensions.Length:N0} excluded extensions will be ignored.";
                 else if (request.CompressionTargets.Length > 0)
                     details += $"\n\n{request.CompressionTargets.Length:N0} compression target rules are configured, but {request.Volume} uses {_volume?.FileSystem}. Compression will be skipped and {_selectedPolicy.Name} will continue.";
+                var cleanupPlan = await PlanCleanupBeforeDefrag();
+                details += DescribeCleanupPlan(cleanupPlan);
                 if (!await DisplayAlertAsync("Review disk operation", details, "Start job", "Cancel")) return;
+                await RunCleanupBeforeDefrag(cleanupPlan);
             }
             OptimizeButton.IsEnabled = false; FooterStatus.Text = "Connecting to the worker…";
             var session = CurrentSession ?? throw new InvalidOperationException("Select an available NTFS, ReFS, FAT or FAT32 volume first.");
@@ -1039,8 +1043,8 @@ public partial class MainPage : ContentPage
         catch (Exception e) { await DisplayAlertAsync("Job control", e.Message, "Close"); }
     }
     private async void OnRefreshVolumes(object? sender, EventArgs e) => await RefreshVolumes();
-    private void OnOverview(object? sender, EventArgs e) { ShowSettings(false); OnResetZoom(sender, e); }
-    private void OnSettings(object? sender, EventArgs e) => ShowSettings(true);
+    private void OnOverview(object? sender, EventArgs e) { ShowPage(PageView.Overview); OnResetZoom(sender, e); }
+    private void OnSettings(object? sender, EventArgs e) => ShowPage(PageView.Settings);
     private void OnMapPaletteChanged(object? sender, EventArgs e)
     {
         if (Application.Current is not App app) return;
@@ -1152,25 +1156,6 @@ public partial class MainPage : ContentPage
     }
     private static string ValueOrDefault(string? value, string fallback) => string.IsNullOrWhiteSpace(value) ? fallback : value;
     private void OnSettingsValueChanged(object? sender, EventArgs e) => SaveDesktopSettings();
-    private void ShowSettings(bool settings)
-    {
-        OverviewContent.IsVisible = ActionContent.IsVisible = !settings; SettingsContent.IsVisible = settings;
-        _scheduler.SetSurfaceVisible(!settings);
-        if (settings)
-        {
-            OverviewButton.BackgroundColor = Colors.Transparent;
-            OverviewButton.SetDynamicResource(Button.TextColorProperty, "Ink");
-            SettingsButton.SetDynamicResource(Button.BackgroundColorProperty, "NavSelected");
-            SettingsButton.SetDynamicResource(Button.TextColorProperty, "Accent");
-        }
-        else
-        {
-            OverviewButton.SetDynamicResource(Button.BackgroundColorProperty, "NavSelected");
-            OverviewButton.SetDynamicResource(Button.TextColorProperty, "Accent");
-            SettingsButton.BackgroundColor = Colors.Transparent;
-            SettingsButton.SetDynamicResource(Button.TextColorProperty, "Ink");
-        }
-    }
     private async void OnZoomIn(object? sender, EventArgs e) => await ZoomAt(_map.StartCluster + _map.ClusterCount / 2, true);
     private async void OnZoomOut(object? sender, EventArgs e) => await ZoomAt(_map.StartCluster + _map.ClusterCount / 2, false);
     private void OnResetZoom(object? sender, EventArgs e) => ResetMapView();

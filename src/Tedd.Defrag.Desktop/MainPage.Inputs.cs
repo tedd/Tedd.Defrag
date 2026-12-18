@@ -48,7 +48,7 @@ public partial class MainPage
 
     private void OnReviewInput(object? sender, EventArgs e)
     {
-        ShowSettings(true);
+        ShowPage(PageView.Settings);
         AdvancedPanel.IsVisible = true;
         InvalidInput(_selectedPolicy.Operation)?.Focus();
     }

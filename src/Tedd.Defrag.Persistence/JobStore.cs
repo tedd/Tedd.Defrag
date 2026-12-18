@@ -94,6 +94,10 @@ public sealed class JobStore
     }
     public DesktopSettings DesktopSettings => Read<DesktopSettings>(Path.Combine(Root, "desktop-settings.json")) ?? new();
     public void SaveDesktopSettings(DesktopSettings settings) => AtomicWrite(Path.Combine(Root, "desktop-settings.json"), settings);
+    public CleanupSettings CleanupSettings => Read<CleanupSettings>(Path.Combine(Root, "cleanup-settings.json")) is { } settings
+        ? settings with { Selections = new(settings.Selections ?? [], StringComparer.OrdinalIgnoreCase) } : new();
+    public void SaveCleanupSettings(CleanupSettings settings) => AtomicWrite(Path.Combine(Root, "cleanup-settings.json"), settings);
+    public string CleanupLogPath => Path.Combine(Root, "cleanup.log");
     public static T? Read<T>(string path)
     {
         try { using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete); return JsonSerializer.Deserialize<T>(stream, Json); }

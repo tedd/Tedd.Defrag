@@ -35,3 +35,11 @@ public sealed record DesktopSettings
 
 public sealed record DesktopPathRule(PathRule Rule, bool Directory);
 public sealed record DesktopCompressionTarget(CompressionTarget Target, bool Directory);
+
+// Stored apart from DesktopSettings: that record is rebuilt from the settings controls on each save.
+public sealed record CleanupSettings
+{
+    /// <summary>Explicit user choices by cleanup target identifier. Targets without an entry use the module default.</summary>
+    public Dictionary<string, bool> Selections { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+    public bool RunBeforeDefrag { get; init; }
+}
