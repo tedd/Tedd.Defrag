@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f7faf9">
-  <meta name="description" content="Advanced Windows storage maintenance with multiple optimization methods, targeted NTFS compression, and practical resource controls. Free and open-source desktop app and CLI.">
-  <title>Tedd.Defrag — Advanced Windows storage maintenance, free and open source</title>
+  <meta name="description" content="World's first ReFS defragger. With ReFS deduplication and NTFS compression. Native cluster-level defragmentation for NTFS, ReFS, and FAT with a GPU-accelerated disk map, concurrent move queues, and scriptable CLI.">
+  <title>Tedd.Defrag — World’s first ReFS defragger, with ReFS deduplication &amp; NTFS compression</title>
   <link rel="icon" href="assets/app-icon.svg" type="image/svg+xml">
   <script>document.documentElement.classList.add('js')</script>
   <link rel="stylesheet" href="styles.css">
@@ -18,7 +18,7 @@
 
   <div class="preview-notice" role="note">
     <strong>Engineering preview</strong>
-    <span>Read-only analysis has been exercised; native relocation is not yet production-qualified.</span>
+    <span>Native NTFS, ReFS, and FAT relocation is implemented; full production qualification is still in progress.</span>
     <a href="#preview-status">Read before use</a>
   </div>
 
@@ -28,10 +28,10 @@
       <span>TEDD<span class="brand-slash">/</span>DEFRAG</span>
     </a>
     <nav aria-label="Primary navigation">
+      <a href="#refs">ReFS</a>
       <a href="#features">Features</a>
-      <a href="#how">How it works</a>
       <a href="#compression">Compression</a>
-      <a href="#ssd">SSD guidance</a>
+      <a href="#controls">Controls</a>
       <a href="https://github.com/tedd/Tedd.Defrag" target="_blank" rel="noopener noreferrer">Source</a>
       <a class="nav-cta" href="#download">Download</a>
     </nav>
@@ -41,18 +41,18 @@
     <section class="hero" id="top">
       <div class="hero-grid" aria-hidden="true"></div>
       <div class="hero-copy">
-        <p class="eyebrow"><span></span> Free, open-source Windows storage optimizer</p>
-        <h1>Advanced storage maintenance.<br><em>100% free.</em></h1>
-        <p class="lede">Choose from multiple defragmentation methods, targeted NTFS compression, SSD-aware maintenance, and practical resource controls—all in a free, open-source Windows app and CLI.</p>
+        <p class="eyebrow"><span></span> Free, open-source · .NET 11 · Windows storage engine</p>
+        <h1>Defrag NTFS, ReFS &amp; FAT.<br><em>100% free.</em></h1>
+        <p class="lede"><strong>World’s first ReFS defragger. With ReFS deduplication and NTFS compression.</strong> Built for storage enthusiasts—featuring raw MFT parsing, GPU-accelerated cluster maps, concurrent move queues up to 32, and a scriptable CLI.</p>
         <div class="hero-actions">
           <a class="button primary" href="#download">
             <span>Get Tedd.Defrag free</span><span aria-hidden="true">↓</span>
           </a>
-          <a class="button secondary" href="#product">See the app</a>
+          <a class="button secondary" href="#features">Explore features</a>
         </div>
         <ul class="hero-checks" aria-label="Product essentials">
-          <li>All features included</li>
-          <li>No .NET installation required</li>
+          <li>All features included · GPL-3.0</li>
+          <li>Self-contained · no .NET install required</li>
           <li>Windows 10 1809+ · x64 and ARM64</li>
         </ul>
       </div>
@@ -60,30 +60,30 @@
       <figure class="hero-product" aria-label="Tedd.Defrag desktop application">
         <div class="window-bar"><span></span><span></span><span></span><b>Tedd.Defrag</b></div>
         <img src="assets/dashboard-map.png" alt="Tedd.Defrag dashboard showing a real analyzed NTFS drive map, storage metrics, and optimization controls" width="1465" height="1107">
-        <figcaption><strong>One maintenance workspace.</strong> Analyze volumes, choose an optimization method, adjust its scope, and monitor progress.</figcaption>
+        <figcaption><strong>Real volume telemetry.</strong> Hardware-accelerated Win2D cluster map with Linear, Hilbert curve, and Radial platter views, live throughput metrics, and granular placement controls.</figcaption>
       </figure>
     </section>
 
     <section class="proof-strip" aria-label="Product advantages">
       <p><strong>$0</strong><span>Free and GPL-3.0</span></p>
-      <p><strong>x64 + ARM64</strong><span>Native Windows builds</span></p>
-      <p><strong>Desktop + CLI</strong><span>Interactive or scriptable</span></p>
-      <p><strong>NTFS · ReFS · FAT</strong><span>Volume analysis support</span></p>
+      <p><strong>x64 + ARM64</strong><span>Self-contained .NET 11</span></p>
+      <p><strong>Desktop + TUI + CLI</strong><span>MAUI, Tedd.TUI, JSON/NDJSON</span></p>
+      <p><strong>NTFS · ReFS · FAT</strong><span>Full defrag support</span></p>
     </section>
 
-    <section class="product section-shell" id="product">
+    <section class="product section-shell" id="refs">
       <div class="section-intro reveal">
         <div>
-          <p class="eyebrow">One workspace, several operations</p>
-          <h2>Choose the operation that fits the drive.</h2>
+          <p class="eyebrow">ReFS block-cloning &amp; cluster relocation</p>
+          <h2>World’s first ReFS defragmenter.</h2>
         </div>
-        <p>Analyze the volume, select a method appropriate to its filesystem and media, then adjust scope and operating limits when required.</p>
+        <p>Deduped cluster awareness. Optional native dedupe pass before defrag. Moves extents via <code>FSCTL_MOVE_FILE</code> with copy-on-write refcount guards so cloned blocks stay shared—and optionally runs SHA-256 block-cloning deduplication (<code>FSCTL_DUPLICATE_EXTENTS_TO_FILE</code>) with byte-for-byte verification before relocating.</p>
       </div>
 
       <figure class="app-stage reveal">
         <div class="window-bar"><span></span><span></span><span></span><b>Tedd.Defrag · Overview</b></div>
         <img src="assets/dashboard-map.png" alt="Full Tedd.Defrag desktop overview with a real analyzed NTFS allocation map" width="1465" height="1107">
-        <figcaption>Actual analyzed drive. The map distinguishes allocated, fragmented, metadata, excluded, free, and active regions.</figcaption>
+        <figcaption>Actual analyzed drive. The Win2D map distinguishes allocated, fragmented, metadata, excluded, free, and active clusters with interactive zoom and per-cell file inspection.</figcaption>
       </figure>
 
       <div class="detail-gallery" aria-label="Application details">
@@ -91,68 +91,58 @@
           <div class="app-crop crop-overview">
             <img src="assets/dashboard-map.png" alt="Tedd.Defrag volume selector and analyzed drive metrics" width="1465" height="1107" loading="lazy">
           </div>
-          <div class="detail-copy"><span>01</span><h3>Choose a drive</h3><p>See every available volume and its capacity at a glance. Unsupported volumes stay unavailable for disk operations.</p></div>
+          <div class="detail-copy"><span>01</span><h3>NTFS, ReFS &amp; FAT12/16/32</h3><p>Full cluster-level defragmentation across all three Windows filesystems, with media-aware recommendations, ReFS slab consolidation, and mandatory move verification on FAT.</p></div>
         </article>
 
         <article class="detail-card reveal">
           <div class="app-crop crop-map">
             <img src="assets/dashboard-map.png" alt="Tedd.Defrag visual allocation map containing real analyzed drive data" width="1465" height="1107" loading="lazy">
           </div>
-          <div class="detail-copy"><span>02</span><h3>Read the map</h3><p>Distinguish allocated, fragmented, metadata, excluded, free, and active regions. Zoom and inspect individual cells.</p></div>
+          <div class="detail-copy"><span>02</span><h3>GPU-accelerated cluster maps</h3><p>Render millions of clusters smoothly with Win2D. Switch between Linear grid, space-filling Hilbert curve, and Radial platter layouts, then zoom in to inspect individual cells.</p></div>
         </article>
 
         <article class="detail-card reveal">
           <div class="app-crop crop-controls">
             <img src="assets/dashboard-map.png" alt="Tedd.Defrag analysis, preview, method, and optimization controls" width="1465" height="1107" loading="lazy">
           </div>
-          <div class="detail-copy"><span>03</span><h3>Set the intent</h3><p>Choose a method, inspect the current scope, analyze, preview, and run from a deliberately ordered control panel.</p></div>
+          <div class="detail-copy"><span>03</span><h3>Exact scope &amp; live telemetry</h3><p>Filter by path, wildcard, glob, regex, file size, or fragment count. Dry-run any policy with Preview, then track per-phase throughput, worker counts, and queue depth live.</p></div>
         </article>
       </div>
-    </section>
-
-    <section class="how section-shell" id="how">
-      <div class="how-heading reveal">
-        <p class="eyebrow">Simple by default</p>
-        <h2>Three deliberate steps.<br>No blind “speed up” button.</h2>
-        <p>The ordinary workflow is intentionally linear. Advanced controls remain available when you need them, without obstructing the basic task.</p>
-      </div>
-      <ol class="steps">
-        <li class="reveal"><span>1</span><div><h3>Analyze</h3><p>Read the NTFS allocation bitmap and file records. This is a read-only operation; no file data is moved.</p></div></li>
-        <li class="reveal"><span>2</span><div><h3>Preview</h3><p>Evaluate the selected method against the current scope, exclusions, file filters, time limit, and write budget without executing relocation.</p></div></li>
-        <li class="reveal"><span>3</span><div><h3>Optimize</h3><p>Explicitly authorize the operation. Tedd.Defrag rechecks each candidate before a filesystem-controlled move.</p></div></li>
-      </ol>
     </section>
 
     <section class="features section-shell" id="features">
       <div class="section-intro reveal">
         <div>
-          <p class="eyebrow">More than one defrag mode</p>
-          <h2>Use the right operation for the job.</h2>
+          <p class="eyebrow">Built for storage enthusiasts</p>
+          <h2>Engineered down to the cluster.</h2>
         </div>
-        <p>Start conservatively, then move to specialized placement only when the workload requires it. Every method remains subject to exclusions and eligibility checks.</p>
+        <p>No mystery “boost” sliders. Every placement strategy, scanner pipeline, and filesystem IOCTL is explicit, inspectable, and controllable from GUI, TUI, or CLI.</p>
       </div>
       <div class="feature-grid">
-        <article class="feature-card featured reveal"><span class="feature-icon">↯</span><p class="card-kicker">Recommended start</p><h3>Minimum-write defrag</h3><p>Preserve the first extent where possible and relocate only a fragmented tail. Reduce unnecessary movement while making heavily fragmented files contiguous.</p></article>
-        <article class="feature-card reveal"><span class="feature-icon">▰</span><h3>Defragment files</h3><p>Target eligible fragmented files without reorganizing the entire volume.</p></article>
-        <article class="feature-card reveal"><span class="feature-icon">⇤</span><h3>Pack free space</h3><p>Consolidate occupied space to create a larger contiguous free region.</p></article>
-        <article class="feature-card reveal"><span class="feature-icon">◷</span><h3>Order and group</h3><p>Prefer placement by path, directory, size, extension, or timestamps.</p></article>
-        <article class="feature-card reveal"><span class="feature-icon">⇥</span><h3>Prepare to shrink</h3><p>Move eligible extents below an explicit partition boundary before resizing.</p></article>
-        <article class="feature-card reveal"><span class="feature-icon">⌁</span><h3>ReTRIM</h3><p>Resend deallocation hints on supported SSDs without relocating file data.</p></article>
+        <article class="feature-card featured reveal"><span class="feature-icon">◈</span><p class="card-kicker">Industry first</p><h3>ReFS defrag &amp; block-cloning dedupe</h3><p>CoW refcount guards preserve deduplicated extents during <code>FSCTL_MOVE_FILE</code> relocation. Enable the optional pre-defrag dedupe pass to collapse identical clusters via <code>FSCTL_DUPLICATE_EXTENTS_TO_FILE</code> with SHA-256 hashing and byte verification.</p></article>
+        <article class="feature-card reveal"><span class="feature-icon">↯</span><h3>Minimum-write &amp; Pack + Defrag</h3><p>Preserve feasible first extents to cut write amplification, pack trailing allocation into leading holes, or combine packing with lowest-contiguous-range placement—streamed incrementally as moves execute.</p></article>
+        <article class="feature-card reveal"><span class="feature-icon">⫘</span><h3>Raw MFT &amp; parallel NT scans</h3><p>Bounded parallel raw MFT parsing with 1 MiB buffers on NTFS, plus multi-worker <code>NtQueryDirectoryFile</code> handle-relative traversal with 128-bit FileId hard-link deduplication on ReFS and FAT.</p></article>
+        <article class="feature-card reveal"><span class="feature-icon">⚡</span><h3>SIMD &amp; slab-backed engine</h3><p>256-bit/128-bit SIMD free-space bitmap scanning, a compact slab-backed <code>FileTable</code> that eliminates per-file string bloat, and concurrent move scheduling up to queue depth 32.</p></article>
+        <article class="feature-card reveal"><span class="feature-icon">◷</span><h3>Order, group, shrink &amp; pre-zero</h3><p>Sort eligible streams by path, directory locality, size, extension, or timestamps; clear extents below an explicit partition shrink boundary; or run bounded NTFS virtual-disk pre-zeroing.</p></article>
+        <article class="feature-card reveal"><span class="feature-icon">▤</span><h3>NTFS metadata &amp; ReTRIM</h3><p>Defragment movable MFT data and directory indexes through supported Windows APIs, and issue SSD ReTRIM deallocation hints without touching file data.</p></article>
+        <article class="feature-card reveal"><span class="feature-icon">⌫</span><h3>Optional pre-defrag cleanup</h3><p>Reclaim space before moving blocks with modular Windows/user temp (&gt;24h) and Edge, Chrome, Brave, Vivaldi, and Firefox cache cleanup—using handle-relative deletion that never follows reparse points.</p></article>
+        <article class="feature-card reveal"><span class="feature-icon">⌗</span><h3>Win2D Hilbert &amp; Radial maps</h3><p>Hardware-accelerated visualization with Linear, space-filling Hilbert curve (preserving spatial locality), and concentric Radial platter views—plus at-rest render scheduling so idle GPU use drops to zero.</p></article>
+        <article class="feature-card reveal"><span class="feature-icon">⌘</span><h3>Desktop, Tedd.TUI &amp; JSON CLI</h3><p>Drive the same isolated elevated worker from the .NET MAUI desktop app, the <code>Tedd.TUI</code> terminal interface, or a scriptable CLI with structured JSON and NDJSON event streams.</p></article>
       </div>
     </section>
 
     <section class="compression section-shell" id="compression">
       <div class="compression-copy reveal">
-        <p class="eyebrow">NTFS compression, explicitly scoped</p>
-        <h2>Compress selected data.<br>Measure the result.</h2>
-        <p>Target an individual file, a recursive folder, wildcard, glob, or regular expression. Compression runs before the MFT scan so the allocation map and optimization plan reflect the resulting file sizes.</p>
+        <p class="eyebrow">NTFS WOF compression, explicitly scoped</p>
+        <h2>Compress selected data.<br>Measure every byte saved.</h2>
+        <p>Target individual files, recursive directories, wildcards, globs, or regular expressions via the Windows Overlay Filter (WOF) file provider. Compression executes before the MFT scan so the allocation map and defrag planner immediately operate on the compacted extents.</p>
         <ul class="compression-points">
-          <li><strong>Choose the algorithm.</strong> Use XPRESS 4K, XPRESS 8K, XPRESS 16K, LZX, remove compression with NONE, or test every supported algorithm and retain the smallest result.</li>
-          <li><strong>Avoid ineffective work.</strong> Common archive, media, compressed-document, and web-font extensions are excluded by default; the list remains editable.</li>
-          <li><strong>Inspect before writing.</strong> Preview enumerates matching targets without modifying their compression state.</li>
-          <li><strong>See actual savings.</strong> Each analyzed drive reports compressed files, compression type, logical size, saved bytes, and savings percentage.</li>
+          <li><strong>Pick the exact algorithm.</strong> Apply XPRESS 4K, XPRESS 8K, XPRESS 16K, LZX, decompress with NONE, or run <strong>Try all</strong> to benchmark every supported WOF codec and retain the smallest allocation.</li>
+          <li><strong>Skip incompressible payloads.</strong> Common archive, media, compressed-document, and web-font extensions are excluded by default—fully editable in settings.</li>
+          <li><strong>Fast MFT-backed inventory.</strong> Analyzed NTFS volumes report live compression type, logical size, allocated bytes, and aggregate savings without redundant per-file rescans.</li>
+          <li><strong>Dry-run before writing.</strong> Preview enumerates matching rules and candidates without modifying a single stream.</li>
         </ul>
-        <p class="compression-constraint"><strong>NTFS only.</strong> Compression targets are unavailable on ReFS, FAT, and other filesystems.</p>
+        <p class="compression-constraint"><strong>NTFS only.</strong> On ReFS volumes, use native block-cloning deduplication instead; configured NTFS compression targets are safely skipped on non-NTFS filesystems.</p>
       </div>
 
       <div class="compression-panel reveal" aria-label="Compression details shown during an operation">
@@ -167,21 +157,34 @@
         <div class="compression-modes" aria-label="Supported compression modes">
           <span>NONE</span><span>XPRESS 4K</span><span>XPRESS 8K</span><span>XPRESS 16K</span><span>LZX</span><span>TRY ALL</span>
         </div>
-        <p class="compression-panel-note">Try all is evaluated only for an uncompressed file. Already-compressed files are left unchanged.</p>
+        <p class="compression-panel-note">Try all evaluates uncompressed files sequentially per file while running multiple files concurrently across worker threads.</p>
       </div>
     </section>
 
-    <section class="control-band">
+    <section class="control-band" id="controls">
       <div class="control-intro reveal">
-        <p class="eyebrow">Your machine. Your limits.</p>
-        <h2>Keep maintenance inside the boundaries you choose.</h2>
+        <p class="eyebrow">OS-level resource governance</p>
+        <h2>Tune every thread, cap, and queue depth.</h2>
       </div>
       <div class="control-list reveal">
-        <div><strong>Scope</strong><span>One file, selected paths, or an entire volume</span></div>
-        <div><strong>Write budget</strong><span>Cap relocation bytes for a maintenance window</span></div>
-        <div><strong>Time limit</strong><span>Stop planning new moves when the window closes</span></div>
-        <div><strong>Resources</strong><span>Control CPU, memory, bandwidth, priority, idle, and AC-power policy</span></div>
+        <div><strong>Job-object limits</strong><span>Hard Windows job-object CPU rate ceiling and committed-memory cap (scanner halts cleanly before exceeding it)</span></div>
+        <div><strong>Affinity &amp; workers</strong><span>Hex logical-processor affinity mask (<code>0xF0</code>), plus independent limits for compression, scan, sort workers (0–32), and move queue depth (1–32)</span></div>
+        <div><strong>Budgets &amp; pacing</strong><span>Cooperative relocation bandwidth cap (MiB/s), per-job write budgets, time limits, background I/O priority, and idle/AC-power gating</span></div>
+        <div><strong>Scope &amp; arbitration</strong><span>Path, wildcard, glob, and regex rules; file-size and fragment thresholds; cross-process per-volume mutex and shared-storage arbitration</span></div>
       </div>
+    </section>
+
+    <section class="how section-shell" id="how">
+      <div class="how-heading reveal">
+        <p class="eyebrow">Isolated architecture</p>
+        <h2>Three deliberate phases.<br>Zero blind writes.</h2>
+        <p>Privileged volume operations run inside a separately elevated worker over a user-scoped named pipe. The broker accepts job intent—never raw caller-supplied cluster addresses.</p>
+      </div>
+      <ol class="steps">
+        <li class="reveal"><span>1</span><div><h3>Analyze (Read-only)</h3><p>Read the volume allocation bitmap alongside parallel raw MFT records (NTFS) or native <code>NtQueryDirectoryFile</code> extents (ReFS/FAT). All layout state stays in worker memory with zero disk writes.</p></div></li>
+        <li class="reveal"><span>2</span><div><h3>Preview (Dry-run)</h3><p>Evaluate placement policies, ReFS deduplication candidates, WOF compression rules, exclusions, and write budgets without mutating files. Inspect exact output in the UI or via CLI <code>--json</code>.</p></div></li>
+        <li class="reveal"><span>3</span><div><h3>Execute (Verified)</h3><p>Explicitly authorize writes (CLI requires <code>--execute</code>). Concurrent move batches re-validate bitmaps, guard ReFS CoW refcounts, and verify FAT moves before recycling freed space.</p></div></li>
+      </ol>
     </section>
 
     <section class="ssd section-shell" id="ssd">
@@ -190,8 +193,8 @@
         <h2>HDD defrag and SSD maintenance are not the same operation.</h2>
       </div>
       <div class="ssd-copy reveal">
-        <p>On an SSD with TRIM support, Tedd.Defrag defaults to <strong>ReTRIM</strong>, which resends deallocation hints without moving file data. <strong>Windows automatic</strong> delegates to the operating system’s media-aware policy.</p>
-        <p>Custom relocation on SSD or unknown media requires an explicit opt-in. That separation prevents a traditional HDD strategy from being presented as universal advice.</p>
+        <p>On an SSD with TRIM support, Tedd.Defrag defaults to <strong>ReTRIM</strong>, resending deallocation hints without moving file data. <strong>Windows automatic</strong> delegates to the OS media-aware policy.</p>
+        <p>Custom cluster relocation on SSD or unknown media requires an explicit opt-in (<code>--allow-ssd</code>). Logical contiguity can still reduce filesystem extent overhead on heavily fragmented volumes, so the capability is there when you deliberately ask for it—never forced as blanket advice.</p>
         <div class="reference-links">
           <a href="https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/defrag" target="_blank" rel="noopener noreferrer">Microsoft defrag guidance ↗</a>
           <a href="https://learn.microsoft.com/en-us/powershell/module/storage/optimize-volume" target="_blank" rel="noopener noreferrer">Microsoft Optimize-Volume ↗</a>
@@ -209,11 +212,12 @@
         <div class="included">
           <h2>Choose your Windows build.</h2>
           <ul>
-            <li>Native Windows desktop dashboard</li>
-            <li>Scriptable CLI with JSON and NDJSON</li>
-            <li>All optimization methods and limits</li>
-            <li>Persistent job history</li>
-            <li>Source code under GPL-3.0</li>
+            <li>Full NTFS, ReFS &amp; FAT defragmentation</li>
+            <li>ReFS block-cloning dedupe &amp; NTFS WOF compression</li>
+            <li>GPU-accelerated Win2D desktop dashboard</li>
+            <li>Tedd.TUI terminal &amp; JSON/NDJSON CLI</li>
+            <li>Isolated elevated worker &amp; job history</li>
+            <li>Open-source under GPL-3.0</li>
           </ul>
           <div class="download-platforms">
             <article class="download-platform">
@@ -229,7 +233,7 @@
               <a class="download-link" href="https://github.com/tedd/Tedd.Defrag/releases/latest/download/Tedd.Defrag-win-arm64.zip" target="_blank" rel="noopener noreferrer">Stand-alone ZIP</a>
             </article>
           </div>
-          <p class="download-note">All formats are self-contained and include the desktop app, CLI, and isolated worker. Installers add a Start menu entry and an Installed apps uninstaller. Portable ZIPs require no installation. Release builds check GitHub for updates and verify SHA-256 checksums before applying them. Packages are currently unsigned.</p>
+          <p class="download-note">All formats are self-contained .NET 11 ReadyToRun builds including the desktop app, CLI/TUI, and isolated worker. Installers add a Start menu entry and an Installed apps uninstaller. Portable ZIPs require no installation. Release builds check GitHub for updates and verify SHA-256 checksums before applying them. Packages are currently unsigned.</p>
           <p class="download-note"><a href="https://github.com/tedd/Tedd.Defrag/releases/latest" target="_blank" rel="noopener noreferrer">Release notes and SHA-256 files ↗</a> · <a href="https://github.com/tedd/Tedd.Defrag" target="_blank" rel="noopener noreferrer">Source code ↗</a></p>
         </div>
       </div>
@@ -238,20 +242,20 @@
     <section class="preview-status section-shell" id="preview-status">
       <div class="status-heading reveal">
         <p class="eyebrow">Read before use</p>
-        <h2>Powerful controls.<br>Preview-stage qualification.</h2>
+        <h2>Deep filesystem controls.<br>Preview-stage qualification.</h2>
       </div>
       <div class="status-copy reveal">
-        <p><strong>Tedd.Defrag is an engineering preview.</strong> Read-only native analysis has been exercised on a real system volume. Native NTFS relocation is implemented but has not yet completed the validation campaign required for production use.</p>
-        <p>Do not use custom relocation on irreplaceable data or a production system. Begin with analysis and preview, keep current backups, and use a disposable volume for experimental write operations.</p>
+        <p><strong>Tedd.Defrag is an engineering preview.</strong> Read-only native analysis has been exercised on real system volumes, and native NTFS, ReFS, and FAT relocation plus ReFS deduplication are implemented and tested against fixtures, but have not yet completed a full production qualification campaign.</p>
+        <p>Do not run experimental write operations on irreplaceable data without current backups. Start with read-only analysis and preview, or test on a disposable VHDX volume first.</p>
         <a href="https://github.com/tedd/Tedd.Defrag#validation-and-performance" target="_blank" rel="noopener noreferrer">Review validation status and limitations ↗</a>
       </div>
     </section>
 
     <section class="final-cta">
       <div class="cta-grid" aria-hidden="true"></div>
-      <p class="eyebrow">Storage maintenance for Windows</p>
-      <h2>Advanced storage maintenance.<br><span>100% free.</span></h2>
-      <p>Open source, portable, and available as a desktop app or scriptable CLI.</p>
+      <p class="eyebrow">Storage engine for Windows</p>
+      <h2>World’s first ReFS defragger.<br><span>100% free.</span></h2>
+      <p>ReFS deduplication, NTFS WOF compression, and full NTFS, ReFS &amp; FAT defragmentation—open source for desktop, TUI, and CLI.</p>
       <div class="hero-actions centered">
         <a class="button primary" href="#download">Choose a download <span aria-hidden="true">↓</span></a>
         <a class="button secondary" href="https://github.com/tedd/Tedd.Defrag#run" target="_blank" rel="noopener noreferrer">Read the quick start</a>

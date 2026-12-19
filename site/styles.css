@@ -20,6 +20,9 @@ html { scroll-behavior: smooth; }
 body { margin: 0; color: var(--ink); background: var(--canvas); font: 400 16px/1.6 var(--body); }
 img { display: block; max-width: 100%; height: auto; }
 a { color: inherit; text-decoration: none; }
+code { padding: .12em .38em; border-radius: 3px; background: rgba(8, 127, 120, .09); color: var(--aqua-dark); font: 500 .86em/1.2 ui-monospace, "Cascadia Mono", Consolas, monospace; }
+.control-band code { background: rgba(255, 255, 255, .14); color: #fff; }
+.lede strong { color: var(--ink); }
 h1, h2, h3, p { text-wrap: pretty; }
 
 .skip-link { position: fixed; top: -4rem; left: 1rem; z-index: 100; padding: .7rem 1rem; color: #fff; background: var(--aqua); }
