@@ -532,7 +532,7 @@ public partial class MainPage : ContentPage
             _selectedPolicy = Policy(Operation.Automatic); UpdateSelectedPolicy();
         }
         _overview.Cells = []; _overview.TotalClusters = _overview.StartCluster = _overview.ClusterCount = 0;
-        ClearFileHighlight(); ClusterOverlay.IsVisible = false; DiagnosticsOverlay.IsVisible = false;
+        ClearFileHighlight(); ClusterOverlay.IsVisible = false; DiagnosticsOverlay.IsVisible = false; ReportOverlay.IsVisible = false;
         _map.EmptyMessage = volume == null ? "Connect a volume and refresh to begin." :
             FileSystemCapabilities.IsSupported(volume.FileSystem) ? "Analyze this volume to reveal its allocation map." : "Select an NTFS, ReFS, FAT or FAT32 volume to analyze its allocation.";
         RedrawMap(); RedrawOverview();
@@ -658,6 +658,9 @@ public partial class MainPage : ContentPage
             session.JobId = (await _client.Send(new("submit", Job: request), startBroker: true)).Id;
             session.AttachedExistingJob = false;
             session.AwaitingReport = session.JobId;
+            // The terminal snapshot holds only the final layout, so retain the pre-job map for the report.
+            session.CaptureReportLayout = !preview && operation != Operation.Analyze;
+            session.ReportBeforeCells = session.CaptureReportLayout && session.Cells.Length > 0 ? session.Cells.ToArray() : null;
             DiagnosticsTitle.Text = "Waiting for worker"; DiagnosticsCount.Text = "Queued";
             DiagnosticsElapsed.Text = "00:00:00"; DiagnosticsProgress.Progress = 0;
             DiagnosticsProcessors.Text = DiagnosticsThreads.Text = DiagnosticsCpu.Text = DiagnosticsMemory.Text = "—";
@@ -695,6 +698,9 @@ public partial class MainPage : ContentPage
         session.SnapshotReceivedAt = System.Diagnostics.Stopwatch.GetTimestamp();
         if (snapshot.ObservedAt.HasValue && snapshot.TotalBytes > 0) session.LayoutSnapshot = snapshot;
         if (snapshot.Map != null && !snapshot.Map.AsSpan().SequenceEqual(session.Cells)) session.Cells = snapshot.Map;
+        if (session.CaptureReportLayout && session.ReportBeforeCells == null && snapshot.Id == session.AwaitingReport &&
+            snapshot.ObservedAt.HasValue && snapshot.Map is { Length: > 0 } && snapshot.VerifiedMoves == 0)
+            session.ReportBeforeCells = snapshot.Map.ToArray();
         if (snapshot.Files != null && (previous?.Files == null || !snapshot.Files.AsSpan().SequenceEqual(previous.Files)))
             session.Files = snapshot.Files.Select(f => new FileRow(f.Path, f.Extents, Format.Bytes(f.Bytes), f.Status)).ToArray();
         if (snapshot.CompressionObservedAt.HasValue || snapshot.CompressedFileCount > 0) session.CompressionSnapshot = snapshot;
@@ -992,7 +998,9 @@ public partial class MainPage : ContentPage
         {
             session.AwaitingReport = Guid.Empty;
             DiagnosticsOverlay.IsVisible = false;
-            _ = ShowCompletionReport(snapshot);
+            MapCell[]? before = session.CaptureReportLayout ? session.ReportBeforeCells : null;
+            session.CaptureReportLayout = false; session.ReportBeforeCells = null;
+            ShowCompletionReport(snapshot, before, session.Cells);
         }
     }
     private async void OnAnalyze(object? sender, EventArgs e) => await Submit(Operation.Analyze, true);
@@ -1798,20 +1806,70 @@ public partial class MainPage : ContentPage
         }
         catch (Exception ex) { await DisplayAlertAsync("Export failed", ex.Message, "Close"); }
     }
-    private async Task ShowCompletionReport(JobSnapshot snapshot)
+    private JobSnapshot? _reportSnapshot;
+    private readonly MapThumbnailDrawable _reportBeforeMap = new(), _reportAfterMap = new();
+    private void ShowCompletionReport(JobSnapshot snapshot, MapCell[]? beforeCells = null, MapCell[]? afterCells = null)
     {
-        string report = $"{snapshot.State}: {snapshot.Message}\n\n" +
-            $"Planned moves: {snapshot.PlannedMoves:N0}\nAttempted moves: {snapshot.AttemptedMoves:N0}\n" +
-            $"Verified moves: {snapshot.VerifiedMoves:N0}\nUnable to move: {snapshot.FailedMoves:N0}\n" +
-            $"Streams considered: {snapshot.FilesConsidered:N0}\nConstrained streams: {snapshot.FilesBlocked:N0}\n" +
-            $"Relocated: {Format.Bytes(snapshot.BytesMoved)}\n" +
-            $"Compression: {snapshot.CompressionFilesChanged:N0} changed, {snapshot.CompressionFilesSkipped:N0} skipped, {snapshot.CompressionFilesFailed:N0} unable to change (data unaffected); {Format.StorageDelta(snapshot.CompressionBytesSaved)}\n" +
-            (snapshot.CompressionObservedAt.HasValue || snapshot.CompressedFileCount > 0
-                ? $"Compressed inventory: {snapshot.CompressedFileCount:N0} files; {Format.Bytes(snapshot.CompressedBytesSaved)} saved\n"
-                : "Compressed inventory: not inspected\n") +
-            $"Fragmented streams: {snapshot.InitialFragmentedFiles:N0} before, {snapshot.FragmentedFiles:N0} after\n" +
-            $"Elapsed: {TimeSpan.FromMilliseconds(snapshot.ElapsedMilliseconds):g}";
-        if (await DisplayAlertAsync("Job report", report, "Export report", "Close")) await ExportReport(snapshot);
+        _reportSnapshot = snapshot;
+        bool showLayout = beforeCells is { Length: > 0 } && afterCells is { Length: > 0 };
+        ReportLayoutCard.IsVisible = showLayout;
+        if (showLayout)
+        {
+            var palette = Application.Current is App app ? app.ClusterPalette : MapPalette.Dark;
+            _reportBeforeMap.Palette = _reportAfterMap.Palette = palette;
+            _reportBeforeMap.Cells = beforeCells!; _reportAfterMap.Cells = afterCells!;
+            ReportMapBefore.Drawable = _reportBeforeMap; ReportMapAfter.Drawable = _reportAfterMap;
+            ReportMapBefore.Invalidate(); ReportMapAfter.Invalidate();
+        }
+        (string badgeSurface, string badgeLine, string badgeText) = snapshot.State switch
+        {
+            JobState.Completed => ("NoticeSurface", "NoticeLine", "Accent"),
+            JobState.Failed or JobState.Interrupted => ("DangerSurface", "DangerText", "DangerText"),
+            _ => ("BadgeSurface", "BadgeLine", "BadgeText"),
+        };
+        ReportStateBadge.SetDynamicResource(Border.BackgroundProperty, badgeSurface);
+        ReportStateBadge.SetDynamicResource(Border.StrokeProperty, badgeLine);
+        ReportStateText.SetDynamicResource(Label.TextColorProperty, badgeText);
+        ReportStateText.Text = snapshot.State.ToString().ToUpperInvariant();
+        string operation = Policies.FirstOrDefault(p => p.Operation == snapshot.Operation)?.Name ?? (snapshot.Operation == Operation.Analyze ? "Analysis" : snapshot.Operation.ToString());
+        ReportTitle.Text = $"{operation} · {snapshot.Volume}";
+        ReportMessage.Text = snapshot.Message;
+        ReportMessage.IsVisible = !string.IsNullOrWhiteSpace(snapshot.Message);
+        ReportElapsed.Text = TimeSpan.FromMilliseconds(snapshot.ElapsedMilliseconds).ToString(@"hh\:mm\:ss");
+
+        int before = snapshot.InitialFragmentedFiles, after = snapshot.FragmentedFiles;
+        ReportFragmented.Text = $"{before:N0} → {after:N0}";
+        ReportFragmentedDelta.Text = after < before ? $"{before - after:N0} fewer ({(before - after) * 100.0 / before:0.#}%)"
+            : after > before ? $"{after - before:N0} more" : "Unchanged";
+        ReportFragmentedDelta.SetDynamicResource(Label.TextColorProperty, after < before ? "Accent" : after > before ? "DangerText" : "Muted");
+        ReportVerifiedHero.Text = snapshot.VerifiedMoves.ToString("N0");
+        ReportVerifiedSub.Text = $"of {snapshot.PlannedMoves:N0} planned";
+        ReportRelocatedHero.Text = Format.Bytes(snapshot.BytesMoved);
+        ReportSavedHero.Text = Format.StorageDelta(snapshot.CompressionBytesSaved);
+
+        ReportPlanned.Text = snapshot.PlannedMoves.ToString("N0");
+        ReportAttempted.Text = snapshot.AttemptedMoves.ToString("N0");
+        ReportVerified.Text = snapshot.VerifiedMoves.ToString("N0");
+        ReportFailed.Text = snapshot.FailedMoves.ToString("N0");
+        ReportFailed.SetDynamicResource(Label.TextColorProperty, snapshot.FailedMoves > 0 ? "DangerText" : "Ink");
+        ReportConsidered.Text = snapshot.FilesConsidered.ToString("N0");
+        ReportConstrained.Text = snapshot.FilesBlocked.ToString("N0");
+        ReportFragmentedBefore.Text = before.ToString("N0");
+        ReportFragmentedAfter.Text = after.ToString("N0");
+
+        ReportCompressionChanged.Text = $"{snapshot.CompressionFilesChanged:N0} files";
+        ReportCompressionSkipped.Text = $"{snapshot.CompressionFilesSkipped:N0} files";
+        ReportCompressionFailed.Text = $"{snapshot.CompressionFilesFailed:N0} files";
+        ReportCompressionSaved.Text = Format.StorageDelta(snapshot.CompressionBytesSaved);
+        ReportCompressedInventory.Text = snapshot.CompressionObservedAt.HasValue || snapshot.CompressedFileCount > 0
+            ? $"{snapshot.CompressedFileCount:N0} compressed files · {Format.Bytes(snapshot.CompressedBytesSaved)} saved"
+            : "Not inspected";
+        ReportOverlay.IsVisible = true;
+    }
+    private void OnCloseCompletionReport(object? sender, EventArgs e) { ReportOverlay.IsVisible = false; _reportSnapshot = null; }
+    private async void OnExportCompletionReport(object? sender, EventArgs e)
+    {
+        if (_reportSnapshot is { } snapshot) await ExportReport(snapshot);
     }
     private async void OnSaveConcurrency(object? sender, EventArgs e)
     {
@@ -1870,6 +1928,8 @@ public partial class MainPage : ContentPage
         public JobSnapshot? Snapshot { get; set; }
         public long SnapshotReceivedAt { get; set; }
         public JobSnapshot? LayoutSnapshot { get; set; }
+        public bool CaptureReportLayout { get; set; }
+        public MapCell[]? ReportBeforeCells { get; set; }
         public JobSnapshot? CompressionSnapshot { get; set; }
         public MapCell[] Cells { get; set; } = [];
         public FileRow[]? Files { get; set; }
