@@ -241,9 +241,9 @@
       </Border>
     </Grid>
 
-    <Grid x:Name="DiagnosticsOverlay" IsVisible="False" BackgroundColor="{DynamicResource Overlay}" Padding="28" ZIndex="90">
-      <Border Style="{StaticResource Card}" WidthRequest="900" MaximumHeightRequest="820" HorizontalOptions="Center" VerticalOptions="Center" Stroke="{DynamicResource ModalLine}" Background="{DynamicResource ModalSurface}" Padding="24">
-        <Grid RowDefinitions="Auto,*,Auto" RowSpacing="16">
+    <Grid x:Name="DiagnosticsOverlay" IsVisible="False" BackgroundColor="{DynamicResource Overlay}" Padding="20" ZIndex="90">
+      <Border Style="{StaticResource Card}" WidthRequest="900" MaximumHeightRequest="960" HorizontalOptions="Center" VerticalOptions="Center" Stroke="{DynamicResource ModalLine}" Background="{DynamicResource ModalSurface}" Padding="24">
+        <Grid RowDefinitions="Auto,*,Auto" RowSpacing="12">
           <VerticalStackLayout Spacing="9">
             <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="16">
               <Label Text="PERFORMANCE DETAILS" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
@@ -253,7 +253,7 @@
             <ProgressBar x:Name="DiagnosticsProgress" ProgressColor="{DynamicResource Accent}" BackgroundColor="{DynamicResource Track}" />
             <Label x:Name="DiagnosticsCount" FontSize="12" TextColor="{DynamicResource Muted}" />
           </VerticalStackLayout>
-          <ScrollView Grid.Row="1"><Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="14" RowSpacing="14">
+          <ScrollView Grid.Row="1"><Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="12" RowSpacing="12">
             <Border Grid.ColumnSpan="2" Style="{StaticResource Card}" Padding="14"><VerticalStackLayout Spacing="9">
               <Label Text="COMPRESSION" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
               <Grid ColumnDefinitions="130,*,130,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="12">
