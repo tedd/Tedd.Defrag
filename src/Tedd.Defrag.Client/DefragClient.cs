@@ -206,16 +206,27 @@ public sealed class DefragClient
             AppContext.BaseDirectory,
             Environment.CurrentDirectory
         ];
-        string? worker = LocateWorker(applicationDirectories, configured,
-            path => FileVersionInfo.GetVersionInfo(path).ProductVersion, File.GetLastWriteTimeUtc);
+        string? worker = LocateWorker(applicationDirectories, configured, ReadWorkerBuild, File.GetLastWriteTimeUtc);
         if (worker == null || !File.Exists(worker))
             throw new FileNotFoundException($"Tedd.Defrag.Worker for client build {BrokerProtocol.BuildVersion} was not found beside the application. Searched: {string.Join(", ", applicationDirectories.Where(Directory.Exists).Distinct(StringComparer.OrdinalIgnoreCase))}.", worker);
-        string? workerBuild = FileVersionInfo.GetVersionInfo(worker).ProductVersion;
+        string? workerBuild = ReadWorkerBuild(worker);
         if (workerBuild != BrokerProtocol.BuildVersion)
             throw new InvalidOperationException($"Worker '{worker}' is build {workerBuild ?? "unknown"}; the client is {BrokerProtocol.BuildVersion}. Use executables from the same build.");
         var info = new ProcessStartInfo(worker) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(worker)! };
         foreach (string arg in args) info.ArgumentList.Add(arg);
         return info;
+    }
+
+    /// <summary>
+    /// The build a worker reports is <see cref="BrokerProtocol.BuildVersion"/>, which comes from
+    /// Tedd.Defrag.Core.dll, not from the worker executable. Incremental builds can leave the
+    /// executable stamped with an older commit than the Core assembly beside it, so read the
+    /// Core assembly when present. A single-file worker embeds Core and has only its executable.
+    /// </summary>
+    internal static string? ReadWorkerBuild(string workerPath)
+    {
+        string core = Path.Combine(Path.GetDirectoryName(workerPath) ?? string.Empty, "Tedd.Defrag.Core.dll");
+        return FileVersionInfo.GetVersionInfo(File.Exists(core) ? core : workerPath).ProductVersion;
     }
 
     internal static string? LocateWorker(IEnumerable<string> baseDirectories, string? configured,

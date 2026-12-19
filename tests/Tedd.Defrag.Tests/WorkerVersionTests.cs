@@ -286,6 +286,22 @@ public sealed class WorkerVersionTests
     }
 
     [Fact]
+    public void WorkerBuildIsReadFromTheCoreAssemblyThatDefinesTheProtocol()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "Tedd.Defrag.Tests", Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(root);
+            string worker = Path.Combine(root, "Tedd.Defrag.Worker.exe");
+            File.WriteAllText(worker, "worker executable stamped by an older incremental build");
+            File.Copy(typeof(BrokerProtocol).Assembly.Location, Path.Combine(root, "Tedd.Defrag.Core.dll"));
+
+            Assert.Equal(BrokerProtocol.BuildVersion, DefragClient.ReadWorkerBuild(worker));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    [Fact]
     public void LegacyPingReplyIsRecognizedAsMissingBuildInformation()
     {
         var reply = JsonSerializer.Deserialize<BrokerReply>("""{"Success":true}""", JobStore.Json);
