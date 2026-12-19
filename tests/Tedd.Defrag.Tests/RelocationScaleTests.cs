@@ -70,6 +70,7 @@ public sealed class RelocationScaleTests(ITestOutputHelper output)
         var total = Stopwatch.StartNew();
         long moves = 0, movedClusters = 0, planningMs = 0, finalMoves = 0;
         int batches = 0, failures = 0, lastBlocked = 0;
+        bool failed = false;
         var movesPerFile = new int[fileCount];
         var sizeBuckets = new long[6];
         Dictionary<(ulong, string), ClusterRange>? goals = null;
@@ -80,15 +81,21 @@ public sealed class RelocationScaleTests(ITestOutputHelper output)
             planningMs += planWatch.ElapsedMilliseconds;
             lastBlocked = plan.FilesBlocked;
             goals ??= session.CapturePlacementGoals();
-            if (plan.Moves.Length == 0) break;
+            if (plan.Moves.Length == 0)
+            {
+                // Rejected files stay in the plan as barriers; one re-plan follows when it runs dry.
+                if (!failed) break;
+                failed = false;
+                session.InvalidateAllocationPlan(operation);
+                continue;
+            }
             batches++;
-            bool failed = false;
             foreach (var move in plan.Moves)
             {
                 sizeBuckets[Math.Min(5, (int)Math.Log2(move.Clusters))]++;
                 if (goals != null && goals.TryGetValue((move.FileId, ""), out var goal) && goal.Start + move.Vcn == move.DestinationLcn) finalMoves++;
                 ref readonly var file = ref layout.Table[move.FileIndex];
-                if (session.BlockedFiles.Contains(file.FileId)) continue;
+                if (session.BlockedFiles.Contains(file.FileId)) { session.MoveRejected(move); continue; }
                 if (denied.Contains(file.FileId))
                 {
                     session.MoveRejected(move); session.BlockFile(file.FileId); failed = true; failures++;
@@ -99,8 +106,10 @@ public sealed class RelocationScaleTests(ITestOutputHelper output)
                 session.MoveVerified(move);
                 moves++; movedClusters += move.Clusters; movesPerFile[move.FileIndex]++;
             }
-            if (failed) session.InvalidateAllocationPlan(operation);
         }
+        output.WriteLine($"{session.RelocationPlanBuilds} relocation plans built");
+        // All rejected files are absorbed by the live plan; one re-plan follows when it runs dry.
+        Assert.Equal(2, session.RelocationPlanBuilds);
         var ordered = files.Select((_, index) => index).OrderBy(index => layout.Table.FormatPath(index), StringComparer.OrdinalIgnoreCase).ToArray();
         long previous = -1; int outOfOrder = 0;
         int fragmentedCount = 0;

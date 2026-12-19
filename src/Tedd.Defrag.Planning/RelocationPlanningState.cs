@@ -30,6 +30,8 @@ internal sealed class RelocationPlanningState
     private readonly Dictionary<int, Extent[]> scattered = [];
     private readonly FileTable files;
     private readonly Action checkpoint;
+    // Live set of the session: a file blocked after planning is a barrier from then on.
+    private readonly IReadOnlySet<ulong>? blocked;
     private FreeSpaceIndex free;
     private int workSinceCheckpoint;
     public bool AllocationInvalid { get; set; }
@@ -47,6 +49,7 @@ internal sealed class RelocationPlanningState
         lengths = new long[files.Count];
         this.free = free;
         checkpoint = check;
+        blocked = blockedFiles;
         // Free clusters and eligible source clusters form the placement domain. All other
         // allocation, including unknown owners, remains an immovable barrier.
         byte[] domain = layout.Bitmap.ToArray();
@@ -389,7 +392,7 @@ internal sealed class RelocationPlanningState
             ready.Remove(piece);
             CheckWork();
             if (!pending.Contains(piece)) continue;
-            if (constrained.Contains(piece.File)) { Withdraw(piece); continue; }
+            if (Retired(piece.File)) { Withdraw(piece); continue; }
             if (arrivedBySource.ContainsKey(piece.Source)) { (deferredReady ??= []).Add(piece); continue; }
             if (free.AvailableFrom(piece.Target) >= piece.Length) Fill(piece, piece.Target, piece.Length);
         }
@@ -405,7 +408,7 @@ internal sealed class RelocationPlanningState
             var piece = pending.GetViewBetween(Key(after), Key(long.MaxValue)).Min;
             if (piece == null) { scanned = true; break; }
             after = piece.Target + piece.Length;
-            if (constrained.Contains(piece.File)) { Withdraw(piece); continue; }
+            if (Retired(piece.File)) { Withdraw(piece); continue; }
             int before = moves.Count;
             Advance(piece);
             idle = moves.Count > before ? 0 : idle + 1;
@@ -447,6 +450,9 @@ internal sealed class RelocationPlanningState
             bool waiting = false;
             foreach (var piece in occupants)
             {
+                // A blocked occupant cannot move. Retire the goal before any move is written
+                // for it; the deferred re-plan gives it a new target.
+                if (IsBlocked(piece.File)) { constrained.Add(goal.File); Withdraw(goal); return; }
                 if (piece.Source > covered && !Gap(covered, piece.Source)) return;
                 covered = Math.Max(covered, piece.Source + piece.Length);
             }
@@ -595,6 +601,22 @@ internal sealed class RelocationPlanningState
     {
         vacating.Remove(Key(move.SourceLcn));
         arrivedBySource.Remove(move.DestinationLcn);
+        // The move did not happen, so no part of the stream is at the destination. Remove the
+        // staged pieces registered there; the plan continues and the destination can be reused.
+        List<Piece>? staged = null;
+        foreach (var piece in sources.GetViewBetween(Key(move.DestinationLcn), Key(move.DestinationLcn + move.Clusters - 1)))
+            if (piece.File == move.FileIndex) (staged ??= []).Add(piece);
+        if (staged != null) foreach (var piece in staged) Remove(piece);
+    }
+
+    private bool IsBlocked(int file) => blocked is { Count: > 0 } && blocked.Contains(files[file].FileId);
+    // A blocked file leaves the plan when the sweep first reaches one of its pieces.
+    private bool Retired(int file)
+    {
+        if (constrained.Contains(file)) return true;
+        if (!IsBlocked(file)) return false;
+        constrained.Add(file);
+        return true;
     }
 
     // Verified moves free their sources; goals over that space are filled before the sweep continues.

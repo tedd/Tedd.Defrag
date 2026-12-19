@@ -335,7 +335,10 @@ public sealed class RelocationPlanningTests
                 if (layout.Table[i].Extents.Count > 1) fragmentedBefore++;
                 if (failures && i % 29 == 3) denied.Add(layout.Table[i].FileId);
             }
-            ExecuteDenying(layout, operation, denied);
+            // Odd seeds plan each window before the previous window completes, as the streaming scheduler does.
+            int builds = ExecuteDenying(layout, operation, denied, interleaved: seed % 2 == 1, out int rejected);
+            // Rejections repair the live plan. A re-plan occurs only when the plan runs dry.
+            Assert.True(builds <= 1 + rejected, $"seed {seed}: {builds} plans for {rejected} rejected files");
             int fragmentedAfter = 0;
             for (int i = 0; i < layout.Table.Count; i++)
                 if (layout.Table[i].Extents.Count > 1) fragmentedAfter++;
@@ -354,32 +357,52 @@ public sealed class RelocationPlanningTests
         }
     }
 
-    // Mirrors JobExecutor for moves the filesystem refuses before submission (access denied, in use).
-    private static void ExecuteDenying(VolumeLayout layout, Operation operation, IReadOnlySet<ulong> denied)
+    // Mirrors ClusterRelocationDefragger for moves the filesystem refuses before submission (access
+    // denied, in use): the plan continues around the file, and one re-plan follows when it runs dry.
+    private static int ExecuteDenying(VolumeLayout layout, Operation operation, IReadOnlySet<ulong> denied, bool interleaved, out int rejected)
     {
         var planner = new LayoutPlanner();
         using var session = new PlanningSession();
+        PlannedMove[]? outstanding = null;
+        bool repairPending = false;
+        int failures = 0;
         for (int window = 0; window < 10000; window++)
         {
             var plan = planner.Plan(layout, Request(operation), session: session);
-            if (plan.Moves.Length == 0) return;
-            bool failed = false;
-            foreach (var move in plan.Moves)
+            bool completed = outstanding != null;
+            if (outstanding != null) { Complete(outstanding); outstanding = null; }
+            if (plan.Moves.Length == 0)
+            {
+                // Completed moves can release more work before the plan is dry.
+                if (completed) continue;
+                if (!repairPending) { rejected = failures; return session.RelocationPlanBuilds; }
+                repairPending = false;
+                session.InvalidateAllocationPlan(operation);
+                continue;
+            }
+            if (interleaved) outstanding = plan.Moves; else Complete(plan.Moves);
+        }
+        Assert.Fail("Relocation failed to converge.");
+        rejected = failures;
+        return 0;
+
+        void Complete(PlannedMove[] moves)
+        {
+            foreach (var move in moves)
             {
                 ref readonly var file = ref layout.Table[move.FileIndex];
-                if (session.BlockedFiles.Contains(file.FileId)) continue;
+                if (session.BlockedFiles.Contains(file.FileId)) { session.MoveRejected(move); continue; }
                 if (denied.Contains(file.FileId))
                 {
-                    session.MoveRejected(move); session.BlockFile(file.FileId); failed = true;
+                    session.MoveRejected(move); session.BlockFile(file.FileId); repairPending = true; failures++;
                     layout.Table.SetFlags(move.FileIndex, file.Flags | StreamFlags.Excluded);
                     continue;
                 }
+                Assert.Equal(0, BitmapOperations.CountRange(layout.Bitmap, move.DestinationLcn, move.Clusters));
                 LayoutMutation.Apply(layout, move);
                 session.MoveVerified(move);
             }
-            if (failed) session.InvalidateAllocationPlan(operation);
         }
-        Assert.Fail("Relocation failed to converge.");
     }
 
     private static List<PlannedMove> Execute(VolumeLayout layout, Operation operation)

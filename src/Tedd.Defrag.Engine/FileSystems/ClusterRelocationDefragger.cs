@@ -10,6 +10,9 @@ namespace Tedd.Defrag.Engine.FileSystems;
 
 public abstract class ClusterRelocationDefragger : IFileSystemDefragger
 {
+    // Unconfirmed moves that a relocation plan absorbs before it stops to refresh the allocation bitmap.
+    private const int MaximumUncertainMovesBeforeRefresh = 8;
+
     public abstract bool Supports(FileSystemSupport fileSystem, Operation operation);
 
     public DefragResult Defragment(DefragContext context, CancellationToken token)
@@ -37,6 +40,12 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
         int depth = request.Operation is Operation.OptimizeMft or Operation.DirectoryIndexes or Operation.DirectoryLocality
             ? 1 : request.Resources.MoveQueueDepth;
         int? streamingSlice = !request.Preview && depth > 1 ? Math.Clamp(depth * 16, 64, 512) : null;
+        // Rejected files stay in the live relocation plan as barriers, and the goals they
+        // overlap are retired. One re-plan gives those goals new targets when the plan runs dry.
+        bool repairPending = false;
+        bool replanDue = false;
+        int replans = 0;
+        long replanMilliseconds = 0;
 
         while (request.MaxMoveBytes == 0 || moved < request.MaxMoveBytes)
         {
@@ -45,6 +54,7 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
             if (!continuingPlan)
                 context.ReportState(JobState.Planning, 0, "Calculating eligible placements", forcePublish: true);
 
+            long planStarted = Stopwatch.GetTimestamp();
             var plan = planner.Plan(layout, request with { MaxMoveBytes = request.MaxMoveBytes == 0 ? 0 : request.MaxMoveBytes - moved }, token, session,
                 p =>
                 {
@@ -53,9 +63,20 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
                         context.ReportProgress(p.Total > 0 ? (double)p.Completed / p.Total : 0, p.Phase);
                 }, context.Checkpoint, maximumMovesOverride: streamingSlice);
 
+            if (replanDue)
+            {
+                replanDue = false; replans++;
+                replanMilliseconds += (long)Stopwatch.GetElapsedTime(planStarted).TotalMilliseconds;
+            }
             long batchPlannedBytes = plan.ClustersToMove * layout.Volume.BytesPerCluster;
             filesConsidered = Math.Max(filesConsidered, plan.FilesConsidered);
             filesBlocked = plan.FilesBlocked;
+            if (plan.Moves.Length == 0 && repairPending)
+            {
+                repairPending = false;
+                session.InvalidateAllocationPlan(request.Operation); replanDue = true;
+                continue;
+            }
             if (plan.Moves.Length == 0)
             {
                 context.RecordPlanBatch(0, 0, filesConsidered, filesBlocked);
@@ -77,6 +98,7 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
             int failuresBeforeBatch = failedMoves;
             bool allocationUncertain = false;
             bool replanRequired = false;
+            int uncertainMoves = 0;
             long inFlightBytes = batchPlannedBytes;
             if (!executionWatch.IsRunning) { executionWatch.Start(); context.ResetPacing(); }
             var batchWatch = Stopwatch.StartNew();
@@ -121,8 +143,14 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
                 {
                     bool notSubmitted = e is MovePreconditionException;
                     if (notSubmitted) session.MoveRejected(move);
-                    else { session.MoveFailed(move); allocationUncertain = true; }
-                    if (allocationUncertain || session.HasRelocationPlan) replanRequired = true;
+                    else
+                    {
+                        // The destination stays reserved and the source stays allocated in the plan,
+                        // so a relocation plan continues around the file. The allocation refresh waits
+                        // for the queue to run dry, unless repeated failures show a stale allocation model.
+                        session.MoveFailed(move); allocationUncertain = true;
+                        if (!session.HasRelocationPlan || ++uncertainMoves >= MaximumUncertainMovesBeforeRefresh) replanRequired = true;
+                    }
                     failedMoves++;
                     context.RecordMoveFailed();
                     session.BlockFile(file.FileId);
@@ -165,13 +193,13 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
             if (depth == 1)
             {
                 MoveScheduler.Run(plan.Moves, depth, PrepareMove, ExecuteMove, CompleteMove, context.Checkpoint,
-                    (completed, pending, peak) => ReportExecution(completed, pending, peak, plan.Moves.Length));
+                    (completed, pending, peak) => ReportExecution(completed, pending, peak, plan.Moves.Length), SkipMove);
             }
             else
             {
                 MoveScheduler.RunStreaming(plan.Moves, maxMoves =>
                 {
-                    if (replanRequired || allocationUncertain) return [];
+                    if (replanRequired) return [];
                     long remainingBudget = 0;
                     if (request.MaxMoveBytes > 0)
                     {
@@ -188,12 +216,13 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
                     inFlightBytes += nextBytes;
                     context.RecordPlanBatch(nextBytes, nextPlan.Moves.Length, filesConsidered, filesBlocked);
                     return nextPlan.Moves;
-                }, depth, PrepareMove, ExecuteMove, CompleteMove, SkipMove, () => replanRequired || allocationUncertain,
+                }, depth, PrepareMove, ExecuteMove, CompleteMove, SkipMove, () => replanRequired,
                     context.Checkpoint, ReportExecution);
             }
 
             if (failedMoves > failuresBeforeBatch && allocationUncertain)
             {
+                repairPending = false;
                 // An indeterminate request may have changed allocation before
                 // verification failed. Refresh before rebuilding speculative state.
                 var refreshWork = new WorkProgress("Refreshing allocation", 0, 0, "clusters", ActiveWorkers: 1, PeakWorkers: 1, Detail: "Indeterminate bitmap refresh before the physical plan can be rebuilt.");
@@ -203,18 +232,24 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
                 context.SetScanWork(refreshWork with { Phase = "Allocation refreshed", ActiveWorkers = 0, InFlightIo = 0 });
                 // An ambiguous move invalidates speculative physical cursors.
                 // Rebuild them from the verified bitmap before continuing.
-                session.InvalidateAllocationPlan(request.Operation);
+                session.InvalidateAllocationPlan(request.Operation); replanDue = true;
             }
-            else if (failedMoves > failuresBeforeBatch)
+            else if (failedMoves > failuresBeforeBatch && !session.HasRelocationPlan)
             {
                 // Reconstruct reservations for every rejected/skipped move (e.g. freed low-LCN
                 // pack holes that earlier sources already bypassed) while retaining final targets.
-                session.InvalidateAllocationPlan(request.Operation);
+                session.InvalidateAllocationPlan(request.Operation); replanDue = true;
             }
-            else if (depth > 1 && !replanRequired)
+            else
             {
-                // Streaming scheduler already exhausted all eligible moves and drained active work.
-                break;
+                if (failedMoves > failuresBeforeBatch) repairPending = true;
+                if (depth > 1 && !replanRequired)
+                {
+                    // Streaming scheduler already exhausted all eligible moves and drained active work.
+                    if (!repairPending) break;
+                    repairPending = false;
+                    session.InvalidateAllocationPlan(request.Operation); replanDue = true;
+                }
             }
         }
 
@@ -301,6 +336,7 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
                 ? $"{Format.Bytes(moved)} relocated and verified in {verifiedMoves:N0} moves. "
                 : $"{Format.Bytes(moved)} relocated in {attemptedMoves - failedMoves:N0} moves; the final scan reconciled the resulting layout. ")
                 + (failedMoves > 0 ? $"Unable to move {session.BlockedFiles.Count:N0} files ({failedMoves:N0} moves); their data is unaffected and other eligible files were processed. " : "")
+                + (replans > 0 ? $"Re-planned {replans:N0} {(replans == 1 ? "time" : "times")} after failed moves ({replanMilliseconds:N0} ms). " : "")
                 + (unmetPlacements > 0 ? $"{unmetPlacements:N0} planned {(unmetPlacements == 1 ? "placement was" : "placements were")} not confirmed by the final scan. " : "")
                 + (state == JobState.Partial ? "Budget, eligibility, scan, or placement constraints leave a partial result." : "Eligible optimization complete."))
                 + (noMovesPlanned && !layout.Complete ? " File coverage is partial." : "") + " " + context.ScopeSummary;

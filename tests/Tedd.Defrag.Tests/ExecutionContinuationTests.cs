@@ -973,7 +973,9 @@ public sealed class ExecutionContinuationTests
     [InlineData(Operation.PackAndDefrag)]
     [InlineData(Operation.Alphabetical)]
     [InlineData(Operation.PrepareShrink)]
-    public void StreamingAlgorithmsFinishEligibleWorkAfterPreflightRejections(Operation operation)
+    [InlineData(Operation.PackAndDefrag, 1)]
+    [InlineData(Operation.Alphabetical, 1)]
+    public void StreamingAlgorithmsFinishEligibleWorkAfterPreflightRejections(Operation operation, int queueDepth = 16)
     {
         const int totalClusters = 8_000;
         const int shrinkBoundary = 4_000;
@@ -992,13 +994,17 @@ public sealed class ExecutionContinuationTests
         var request = Request(operation) with
         {
             ShrinkBoundaryBytes = operation == Operation.PrepareShrink ? shrinkBoundary * 4096L : 0,
-            Resources = Request(operation).Resources with { MoveQueueDepth = 16 }
+            Resources = Request(operation).Resources with { MoveQueueDepth = queueDepth }
         };
 
         var result = Run(volume, request);
 
         Assert.Equal(JobState.Partial, result.State);
         Assert.Equal(rejectedIds.Count, result.FailedMoves);
+        // Rejected files do not drain the queue or rebuild the plan one by one: the
+        // relocation plan continues around them and is rebuilt once when it runs dry.
+        if (operation is Operation.PackAndDefrag or Operation.Alphabetical)
+            Assert.Contains("Re-planned 1 time after failed moves", result.Message);
         for (int i = 0; i < volume.Layout.Table.Count; i++)
         {
             var entry = volume.Layout.Table[i];
@@ -1022,6 +1028,72 @@ public sealed class ExecutionContinuationTests
             Assert.Equal(movableClusters, BitmapOperations.CountRange(volume.Layout.Bitmap, 0, 60 * 8));
             Assert.Equal(0, BitmapOperations.CountRange(volume.Layout.Bitmap, 60 * 8, 4_200 - 60 * 8));
         }
+    }
+
+    [Theory]
+    [InlineData(Operation.Alphabetical)]
+    [InlineData(Operation.PackAndDefrag)]
+    public void StreamingRelocationPlanContinuesAroundUnconfirmedMovesAndRefreshesAllocationOnce(Operation operation)
+    {
+        // A move with an unknown result must not drain the queue. The plan continues around
+        // the file, and one bitmap refresh and re-plan follow when the queue runs dry.
+        const int totalClusters = 8_000;
+        var files = new List<FileLayout>();
+        for (int i = 0; i < 60; i++)
+            files.Add(File((ulong)(32 + i), [new(0, 4_200 + i * 20, 4), new(4, 4_210 + i * 20, 4)]));
+
+        var failedIds = new HashSet<ulong> { 32, 45, 60, 80 };
+        var volume = Volume(totalClusters, files.ToArray());
+        volume.BeforeMove = (file, _) =>
+        {
+            if (failedIds.Contains(file.FileId)) throw new Win32Exception(5);
+        };
+
+        var request = Request(operation) with
+        {
+            Resources = Request(operation).Resources with { MoveQueueDepth = 16 }
+        };
+
+        var result = Run(volume, request);
+
+        Assert.Equal(JobState.Partial, result.State);
+        Assert.Equal(failedIds.Count, result.FailedMoves);
+        Assert.Equal(1, volume.BitmapRefreshes);
+        for (int i = 0; i < volume.Layout.Table.Count; i++)
+            if (!failedIds.Contains(volume.Layout.Table[i].FileId))
+                Assert.Equal(1, volume.Layout.Table.GetExtents(i).Length);
+    }
+
+    [Fact]
+    public void RepeatedUnconfirmedMovesStopTheQueueForAnAllocationRefresh()
+    {
+        // Many unconfirmed moves indicate a stale allocation model. The queue then stops for a
+        // refresh before the threshold of failures is exceeded a second time.
+        const int totalClusters = 8_000;
+        var files = new List<FileLayout>();
+        for (int i = 0; i < 60; i++)
+            files.Add(File((ulong)(32 + i), [new(0, 4_200 + i * 20, 4), new(4, 4_210 + i * 20, 4)]));
+
+        var failedIds = Enumerable.Range(0, 20).Select(i => (ulong)(32 + i * 3)).ToHashSet();
+        var volume = Volume(totalClusters, files.ToArray());
+        volume.BeforeMove = (file, _) =>
+        {
+            if (failedIds.Contains(file.FileId)) throw new Win32Exception(5);
+        };
+
+        var request = Request(Operation.Alphabetical) with
+        {
+            Resources = Request(Operation.Alphabetical).Resources with { MoveQueueDepth = 16 }
+        };
+
+        var result = Run(volume, request);
+
+        Assert.Equal(JobState.Partial, result.State);
+        Assert.Equal(failedIds.Count, result.FailedMoves);
+        Assert.InRange(volume.BitmapRefreshes, 2, failedIds.Count - 1);
+        for (int i = 0; i < volume.Layout.Table.Count; i++)
+            if (!failedIds.Contains(volume.Layout.Table[i].FileId))
+                Assert.Equal(1, volume.Layout.Table.GetExtents(i).Length);
     }
 
     private static JobRequest Request(Operation operation) => new()

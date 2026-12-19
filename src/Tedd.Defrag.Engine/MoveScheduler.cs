@@ -8,7 +8,7 @@ internal static class MoveScheduler
 {
     public static void Run(PlannedMove[] moves, int depth, Func<PlannedMove, bool> prepare,
         Action<PlannedMove> execute, Action<PlannedMove, Exception?> complete,
-        Action checkpoint, Action<int, int, int> report)
+        Action checkpoint, Action<int, int, int> report, Action<PlannedMove>? skip = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(depth, 1);
         if (depth == 1)
@@ -27,6 +27,8 @@ internal static class MoveScheduler
                         try { execute(move); } catch (Exception e) { error = e; }
                         complete(move, error);
                     }
+                    // A refused move must release its reservations, as in the streaming path.
+                    else skip?.Invoke(move);
                     report(++done, 0, serialPeak);
                 }
             }
@@ -39,7 +41,7 @@ internal static class MoveScheduler
             if (supplied) return [];
             supplied = true;
             return [];
-        }, depth, prepare, execute, complete, skip: null, shouldStopRefill: null, checkpoint,
+        }, depth, prepare, execute, complete, skip, shouldStopRefill: null, checkpoint,
             (completed, pending, peak, _) => report(completed, pending, peak));
     }
 

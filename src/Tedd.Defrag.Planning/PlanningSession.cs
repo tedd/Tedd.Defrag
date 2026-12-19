@@ -15,7 +15,14 @@ public sealed class PlanningSession : IDisposable
     private PackPlanningState? _packPlan;
     private FreeSpaceIndex? _freeSpace;
     private ClusterRange _reservedZone;
-    internal RelocationPlanningState? RelocationPlan { get; set; }
+    private RelocationPlanningState? _relocationPlan;
+    internal RelocationPlanningState? RelocationPlan
+    {
+        get => _relocationPlan;
+        set { _relocationPlan = value; if (value != null) RelocationPlanBuilds++; }
+    }
+    /// <summary>Relocation plans built in this session, including each re-plan after failed moves.</summary>
+    public int RelocationPlanBuilds { get; private set; }
 
     public IReadOnlySet<ulong> BlockedFiles => _blockedFiles;
     public void BlockFile(ulong fileId) => _blockedFiles.Add(fileId);
