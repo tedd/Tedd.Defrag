@@ -42,4 +42,8 @@ public sealed record CleanupSettings
     /// <summary>Explicit user choices by cleanup target identifier. Targets without an entry use the module default.</summary>
     public Dictionary<string, bool> Selections { get; init; } = new(StringComparer.OrdinalIgnoreCase);
     public bool RunBeforeDefrag { get; init; }
+    /// <summary>Also remove hidden, system and read-only files. Off by default.</summary>
+    public bool IncludeHiddenSystemReadOnly { get; init; }
+    /// <summary>Also remove folders that are empty after cleanup. Off by default.</summary>
+    public bool RemoveEmptyFolders { get; init; }
 }

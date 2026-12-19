@@ -648,7 +648,7 @@ public partial class MainPage : ContentPage
                     details += $"\n\n{request.CompressionTargets.Length:N0} compression target rules will be applied before the MFT is read. Compression can rewrite each matched file; {request.CompressionExcludedExtensions.Length:N0} excluded extensions will be ignored.";
                 else if (request.CompressionTargets.Length > 0)
                     details += $"\n\n{request.CompressionTargets.Length:N0} compression target rules are configured, but {request.Volume} uses {_volume?.FileSystem}. Compression will be skipped and {_selectedPolicy.Name} will continue.";
-                var cleanupPlan = await PlanCleanupBeforeDefrag();
+                var cleanupPlan = await PlanCleanupBeforeDefrag(request.Volume);
                 details += DescribeCleanupPlan(cleanupPlan);
                 if (!await DisplayAlertAsync("Review disk operation", details, "Start job", "Cancel")) return;
                 await RunCleanupBeforeDefrag(cleanupPlan);

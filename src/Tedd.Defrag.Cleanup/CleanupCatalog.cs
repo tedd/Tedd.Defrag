@@ -54,6 +54,45 @@ public static class CleanupCatalog
         return total;
     }
 
+    /// <summary>
+    /// Runs a confirmed plan. Nothing runs when the plan has expired. A target is skipped when its volume
+    /// changed, or when its application started after the plan was made. Each module checks every item
+    /// again as it removes it. Free space is measured on each volume before and after.
+    /// </summary>
+    public static CleanupReport Execute(CleanupPlan plan, ICleanupLog log, CancellationToken token, DateTime utcNow,
+        IEnumerable<ICleanupModule>? modules = null, Action<CleanupTarget>? starting = null,
+        Func<IEnumerable<CleanupTarget>, IReadOnlyList<string>>? runningApplications = null)
+    {
+        if (utcNow > plan.ExpiresUtc)
+        {
+            log.Write($"Cleanup plan {plan.Id} expired at {plan.ExpiresUtc:u}; nothing was removed.");
+            return new CleanupReport(plan, [], [], Expired: true);
+        }
+        log.Write($"Cleanup plan {plan.Id}: {plan.Targets.Count} items" + (plan.Volume == null ? "." : $" on {plan.Volume}."));
+        var running = (runningApplications ?? RunningApplications)(plan.Targets);
+        var volumes = plan.Targets.Select(t => t.Volume).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var before = volumes.ToDictionary(v => v, v => VolumeSpace.Free(v), StringComparer.OrdinalIgnoreCase);
+        var reports = new List<CleanupTargetReport>();
+        foreach (var target in plan.Targets)
+        {
+            token.ThrowIfCancellationRequested();
+            string? skip = null;
+            if (RequiresClosed(target, running)) skip = $"{target.ApplicationName} started after the cleanup was confirmed";
+            else if (target.Volume != null && plan.VolumeSerials.TryGetValue(target.Volume, out uint serial) && VolumeSpace.Serial(target.Volume) != serial)
+                skip = $"the volume at {target.Volume} changed after the cleanup was confirmed";
+            if (skip != null)
+            {
+                log.Write($"Skipped {Describe(target)}: {skip}.");
+                reports.Add(new CleanupTargetReport(target, default, skip));
+                continue;
+            }
+            reports.Add(new CleanupTargetReport(target, Clean([target], log, token, modules, starting), null));
+        }
+        var space = volumes.Where(v => before[v] != null).Select(v => new VolumeSpace(v, before[v]!.Value, VolumeSpace.Free(v) ?? before[v]!.Value)).ToList();
+        foreach (var s in space) log.Write($"Free space on {s.Volume}: {s.FreeBefore:N0} → {s.FreeAfter:N0} bytes ({s.Change:+#,0;-#,0;0}).");
+        return new CleanupReport(plan, reports, space, Expired: false);
+    }
+
     /// <summary>Names of the applications that run now and that some of the targets require to be closed.</summary>
     public static IReadOnlyList<string> RunningApplications(IEnumerable<CleanupTarget> targets)
     {

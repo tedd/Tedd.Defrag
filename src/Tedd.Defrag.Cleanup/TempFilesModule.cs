@@ -24,14 +24,15 @@ public sealed class TempFilesModule : FileCleanupModule
     public override IReadOnlyList<CleanupTarget> Discover(CleanupContext context, CancellationToken token)
     {
         string description = $"Files not changed in the last {Describe(MinimumAge)}. Files in use are skipped.";
+        var policy = CleanupRoots.For(context);
         var targets = new List<CleanupTarget>();
         string windowsTemp = Path.Combine(context.WindowsDirectory, "Temp");
         if (DirectoryExists(windowsTemp))
             targets.Add(new CleanupTarget
             {
                 Id = "temp:windows", ModuleId = Id, Category = CategoryWindows, Name = "Windows temporary folder",
-                Description = description, DefaultSelected = true,
-                State = new FileCleanupState([new CleanupPath(windowsTemp, CleanupPathKind.DirectoryContents)], MinimumAge)
+                Description = description, DefaultSelected = true, Volume = Path.GetPathRoot(windowsTemp)?.ToUpperInvariant(),
+                State = new FileCleanupState([new CleanupPath(windowsTemp, CleanupPathKind.DirectoryContents)], MinimumAge, context.Options, policy)
             });
         foreach (var user in context.Users)
         {
@@ -41,8 +42,8 @@ public sealed class TempFilesModule : FileCleanupModule
             targets.Add(new CleanupTarget
             {
                 Id = $"temp:user:{user.Name.ToLowerInvariant()}", ModuleId = Id, Category = CategoryUser, Name = "Temporary folder", User = user.Name,
-                Description = description, DefaultSelected = true,
-                State = new FileCleanupState([new CleanupPath(temp, CleanupPathKind.DirectoryContents, ProtectedUserTempFolders)], MinimumAge)
+                Description = description, DefaultSelected = context.IsCurrentUser(user), Volume = Path.GetPathRoot(temp)?.ToUpperInvariant(),
+                State = new FileCleanupState([new CleanupPath(temp, CleanupPathKind.DirectoryContents, ProtectedUserTempFolders)], MinimumAge, context.Options, policy)
             });
         }
         return targets;

@@ -30,6 +30,8 @@ public sealed class CleanupTarget
     public required string Name { get; init; }
     /// <summary>The account the item belongs to, or null for machine-wide items.</summary>
     public string? User { get; init; }
+    /// <summary>Drive root of the volume the item is on, for example "C:\", or null when unknown.</summary>
+    public string? Volume { get; init; }
     public string? Description { get; init; }
     /// <summary>Selection when the user has not made a choice for this target.</summary>
     public bool DefaultSelected { get; init; }
@@ -46,9 +48,10 @@ public sealed class CleanupTarget
     public object? State { get; init; }
 }
 
-public readonly record struct CleanupEstimate(long Items, long Bytes)
+/// <param name="Approximate">True when the module reports only a total that it cannot itemize (for example a Windows cleanup handler).</param>
+public readonly record struct CleanupEstimate(long Items, long Bytes, bool Approximate = false)
 {
-    public static CleanupEstimate operator +(CleanupEstimate a, CleanupEstimate b) => new(a.Items + b.Items, a.Bytes + b.Bytes);
+    public static CleanupEstimate operator +(CleanupEstimate a, CleanupEstimate b) => new(a.Items + b.Items, a.Bytes + b.Bytes, a.Approximate || b.Approximate);
 }
 
 public readonly record struct CleanupResult(long ItemsRemoved, long BytesRemoved, long Failed)
@@ -56,15 +59,35 @@ public readonly record struct CleanupResult(long ItemsRemoved, long BytesRemoved
     public static CleanupResult operator +(CleanupResult a, CleanupResult b) => new(a.ItemsRemoved + b.ItemsRemoved, a.BytesRemoved + b.BytesRemoved, a.Failed + b.Failed);
 }
 
-public sealed record UserProfile(string Name, string Path);
+/// <param name="Sid">Security identifier of the account, or null when unknown.</param>
+public sealed record UserProfile(string Name, string Path, string? Sid = null);
+
+/// <summary>User choices that change what file modules remove.</summary>
+public sealed record CleanupOptions
+{
+    /// <summary>Also remove hidden, system and read-only files and enter hidden or system folders. Off by default.</summary>
+    public bool IncludeHiddenSystemReadOnly { get; init; }
+    /// <summary>Also remove folders that are empty after cleanup. Off by default.</summary>
+    public bool RemoveEmptyFolders { get; init; }
+}
 
 /// <summary>Machine facts that modules read. Tests replace them with a fixture tree.</summary>
 public sealed class CleanupContext
 {
     public required IReadOnlyList<UserProfile> Users { get; init; }
     public required string WindowsDirectory { get; init; }
+    /// <summary>The user signed in to this session. With elevation, this can differ from the account the process runs as.</summary>
+    public string? CurrentUserSid { get; init; }
+    public CleanupOptions Options { get; init; } = new();
 
-    public static CleanupContext ForMachine() => new() { Users = UserProfiles.Discover(), WindowsDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Windows) };
+    /// <summary>Items of other users are not selected by default.</summary>
+    public bool IsCurrentUser(UserProfile user) => CurrentUserSid != null && string.Equals(user.Sid, CurrentUserSid, StringComparison.OrdinalIgnoreCase);
+
+    public static CleanupContext ForMachine(CleanupOptions? options = null) => new()
+    {
+        Users = UserProfiles.Discover(), WindowsDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+        CurrentUserSid = UserProfiles.SessionUserSid(), Options = options ?? new()
+    };
 }
 
 public interface ICleanupLog

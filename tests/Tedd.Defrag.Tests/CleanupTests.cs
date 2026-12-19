@@ -30,10 +30,17 @@ public sealed class CleanupTests : IDisposable
         Directory.SetCreationTimeUtc(path, Old); Directory.SetLastWriteTimeUtc(path, Old);
     }
 
-    private CleanupContext Context(params string[] users) => new()
+    private static readonly CleanupOptions Everything = new() { IncludeHiddenSystemReadOnly = true, RemoveEmptyFolders = true };
+
+    // The first user is the signed-in user.
+    private CleanupContext Context(params string[] users) => Context(new CleanupOptions(), users);
+
+    private CleanupContext Context(CleanupOptions options, params string[] users) => new()
     {
-        Users = users.Select(u => new UserProfile(u, Path.Combine(_root, "Users", u))).ToList(),
-        WindowsDirectory = Path.Combine(_root, "Windows")
+        Users = users.Select(u => new UserProfile(u, Path.Combine(_root, "Users", u), $"S-1-5-21-test-{u}")).ToList(),
+        WindowsDirectory = Path.Combine(_root, "Windows"),
+        CurrentUserSid = users.Length > 0 ? $"S-1-5-21-test-{users[0]}" : null,
+        Options = options
     };
 
     private static void CreateJunction(string link, string target)
@@ -219,30 +226,84 @@ public sealed class CleanupTests : IDisposable
         string file = Create(Path.Combine(temp, "readonly.tmp"));
         File.SetAttributes(file, FileAttributes.ReadOnly | FileAttributes.System);
         var module = new TempFilesModule();
-        var target = Assert.Single(module.Discover(Context(), CancellationToken.None));
+        var target = Assert.Single(module.Discover(Context(Everything), CancellationToken.None));
 
         Assert.Equal(1, module.Clean(target, new DelegateCleanupLog(_ => { }), CancellationToken.None).ItemsRemoved);
         Assert.False(File.Exists(file));
     }
 
     [Fact]
-    public void RootCheckRefusesDriveRootsSystemAndPersonalFolders()
+    public void ByDefaultHiddenSystemReadOnlyFilesAndEmptyFoldersStay()
     {
-        var forbidden = CleanupRoots.Build([new UserProfile("Alice", @"C:\Users\Alice")]);
-        string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        string temp = Path.Combine("Windows", "Temp");
+        string plain = Create(Path.Combine(temp, "plain.tmp"), 5);
+        string hidden = Create(Path.Combine(temp, "hidden.tmp"), 6);
+        File.SetAttributes(hidden, FileAttributes.Hidden);
+        string system = Create(Path.Combine(temp, "system.tmp"), 7);
+        File.SetAttributes(system, FileAttributes.System);
+        string readOnly = Create(Path.Combine(temp, "readonly.tmp"), 8);
+        File.SetAttributes(readOnly, FileAttributes.ReadOnly);
+        string inHiddenFolder = Create(Path.Combine(temp, "hiddenfolder", "inside.tmp"), 9);
+        File.SetAttributes(Path.Combine(_root, temp, "hiddenfolder"), FileAttributes.Directory | FileAttributes.Hidden);
+        string nested = Create(Path.Combine(temp, "folder", "nested.tmp"), 10);
+        Age(Path.Combine(temp, "folder"));
+        var module = new TempFilesModule();
+        var target = Assert.Single(module.Discover(Context(), CancellationToken.None));
+        var messages = new List<string>();
 
-        Assert.NotNull(CleanupRoots.Check(@"C:\", forbidden));
-        Assert.NotNull(CleanupRoots.Check(windows, forbidden));
-        Assert.NotNull(CleanupRoots.Check(Path.Combine(windows, "System32") + @"\", forbidden));
-        Assert.NotNull(CleanupRoots.Check(@"C:\Users", forbidden));
-        Assert.NotNull(CleanupRoots.Check(@"C:\Users\Alice", forbidden));
-        Assert.NotNull(CleanupRoots.Check(@"c:\users\alice\documents", forbidden));
-        Assert.NotNull(CleanupRoots.Check(@"C:\Users\Alice\AppData\Local", forbidden));
-        Assert.NotNull(CleanupRoots.Check(@"C:\Users\Alice\AppData\Local\Temp\..\..", forbidden));
-        Assert.NotNull(CleanupRoots.Check(@"Temp", forbidden));
-        Assert.NotNull(CleanupRoots.Check(@"\\server\share\Temp", forbidden));
-        Assert.Null(CleanupRoots.Check(@"C:\Users\Alice\AppData\Local\Temp", forbidden));
-        Assert.Null(CleanupRoots.Check(Path.Combine(windows, "Temp"), forbidden));
+        Assert.Equal(new CleanupEstimate(2, 15), module.Scan(target, CancellationToken.None));
+        Assert.Equal(new CleanupResult(2, 15, 0), module.Clean(target, new DelegateCleanupLog(messages.Add), CancellationToken.None));
+        Assert.False(File.Exists(plain));
+        Assert.False(File.Exists(nested));
+        Assert.True(Directory.Exists(Path.Combine(_root, temp, "folder")));
+        Assert.True(File.Exists(hidden));
+        Assert.True(File.Exists(system));
+        Assert.True(File.Exists(readOnly));
+        Assert.True(File.Exists(inHiddenFolder));
+        Assert.Empty(messages);
+    }
+
+    [Fact]
+    public void RootPolicyAllowsOnlyListedLocationsAndRefusesProtectedFolders()
+    {
+        string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        var policy = CleanupRoots.For(new CleanupContext { Users = [new UserProfile("Alice", @"C:\Users\Alice")], WindowsDirectory = windows });
+
+        Assert.NotNull(policy.Check(@"C:\"));
+        Assert.NotNull(policy.Check(windows));
+        Assert.NotNull(policy.Check(Path.Combine(windows, "System32") + @"\"));
+        Assert.NotNull(policy.Check(Path.Combine(windows, "System32", "drivers")));
+        Assert.NotNull(policy.Check(@"C:\Users"));
+        Assert.NotNull(policy.Check(@"C:\Users\Alice"));
+        Assert.NotNull(policy.Check(@"c:\users\alice\documents"));
+        Assert.NotNull(policy.Check(@"C:\Users\Alice\Documents\Projects"));
+        Assert.NotNull(policy.Check(@"C:\Users\Alice\AppData\Local"));
+        Assert.NotNull(policy.Check(@"C:\Users\Alice\AppData\Local\Packages"));
+        Assert.NotNull(policy.Check(@"C:\Users\Alice\AppData\Local\Microsoft\Edge\User Data"));
+        Assert.NotNull(policy.Check(@"C:\Users\Alice\AppData\Local\Temp\..\.."));
+        Assert.NotNull(policy.Check(@"C:\Users\Alice\AppData\Local\TempX"));
+        Assert.NotNull(policy.Check(@"C:\Users\Bob\AppData\Local\Temp"));
+        Assert.NotNull(policy.Check(@"Temp"));
+        Assert.NotNull(policy.Check(@"\\server\share\Temp"));
+        Assert.Null(policy.Check(@"C:\Users\Alice\AppData\Local\Temp"));
+        Assert.Null(policy.Check(@"C:\Users\Alice\AppData\Local\Temp\sub"));
+        Assert.Null(policy.Check(@"C:\Users\Alice\AppData\Local\Microsoft\Edge\User Data\Default\Cache"));
+        Assert.Null(policy.Check(@"C:\Users\Alice\AppData\Roaming\Mozilla\Firefox\Profiles\abc.default"));
+        Assert.Null(policy.Check(Path.Combine(windows, "Temp")));
+    }
+
+    [Fact]
+    public void FileCleanerRefusesRootsOutsideThePolicy()
+    {
+        string file = Create(Path.Combine("Elsewhere", "data.tmp"));
+        var context = Context("Alice");
+        var state = new FileCleanupState([new CleanupPath(Path.Combine(_root, "Elsewhere"), CleanupPathKind.DirectoryContents)], TimeSpan.Zero, new(), CleanupRoots.For(context));
+        var messages = new List<string>();
+
+        Assert.Equal(default, FileCleaner.Scan(state, DateTime.UtcNow, CancellationToken.None));
+        Assert.Equal(new CleanupResult(0, 0, 1), FileCleaner.Clean(state, DateTime.UtcNow, new DelegateCleanupLog(messages.Add), CancellationToken.None));
+        Assert.True(File.Exists(file));
+        Assert.Contains(messages, m => m.Contains("outside", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
@@ -250,14 +311,18 @@ public sealed class CleanupTests : IDisposable
     {
         Directory.CreateDirectory(Path.Combine(_root, "Windows", "Temp"));
         Directory.CreateDirectory(Path.Combine(_root, "Users", "Alice", "AppData", "Local", "Temp"));
-        Directory.CreateDirectory(Path.Combine(_root, "Users", "Bob", "AppData", "Local")); // no Temp folder
+        Directory.CreateDirectory(Path.Combine(_root, "Users", "Bob", "AppData", "Local", "Temp"));
+        Directory.CreateDirectory(Path.Combine(_root, "Users", "Carol", "AppData", "Local")); // no Temp folder
 
-        var targets = new TempFilesModule().Discover(Context("Alice", "Bob"), CancellationToken.None);
+        var targets = new TempFilesModule().Discover(Context("Alice", "Bob", "Carol"), CancellationToken.None);
 
-        Assert.Equal(["temp:windows", "temp:user:alice"], targets.Select(t => t.Id));
+        Assert.Equal(["temp:windows", "temp:user:alice", "temp:user:bob"], targets.Select(t => t.Id));
         Assert.Equal(TempFilesModule.CategoryUser, targets[1].Category);
         Assert.Equal("Alice", targets[1].User);
-        Assert.All(targets, t => Assert.True(t.DefaultSelected));
+        Assert.True(targets[0].DefaultSelected);
+        Assert.True(targets[1].DefaultSelected);
+        Assert.False(targets[2].DefaultSelected); // Other users' items are not selected by default.
+        Assert.All(targets, t => Assert.Equal(Path.GetPathRoot(_root)!.ToUpperInvariant(), t.Volume));
     }
 
     [Fact]
@@ -274,7 +339,7 @@ public sealed class CleanupTests : IDisposable
         CreateJunction(Path.Combine(_root, temp, "link"), Path.Combine(_root, "Precious"));
 
         var module = new TempFilesModule();
-        var target = Assert.Single(module.Discover(Context("Alice"), CancellationToken.None));
+        var target = Assert.Single(module.Discover(Context(Everything, "Alice"), CancellationToken.None));
 
         Assert.Equal(new CleanupEstimate(3, 1150), module.Scan(target, CancellationToken.None));
         var messages = new List<string>();
@@ -353,6 +418,7 @@ public sealed class CleanupTests : IDisposable
         var edgeCookies = targets["browser:edge:cookies:alice"];
         Assert.True(edgeCache.DefaultSelected);
         Assert.False(edgeCookies.DefaultSelected);
+        Assert.False(targets["browser:firefox:cache:bob"].DefaultSelected); // Bob is not the signed-in user.
         Assert.Contains("sign", edgeCookies.Warning, StringComparison.OrdinalIgnoreCase);
         Assert.Null(edgeCache.Warning);
         Assert.Contains("Close Microsoft Edge", edgeCache.CloseRequirement);
@@ -387,15 +453,95 @@ public sealed class CleanupTests : IDisposable
         Assert.False(settings.RunBeforeDefrag);
         settings.Selections["temp:windows"] = false;
         settings.Selections["browser:edge:cookies:alice"] = true;
-        store.SaveCleanupSettings(settings with { RunBeforeDefrag = true });
+        store.SaveCleanupSettings(settings with { RunBeforeDefrag = true, RemoveEmptyFolders = true });
 
         var loaded = store.CleanupSettings;
         Assert.True(loaded.RunBeforeDefrag);
+        Assert.True(loaded.RemoveEmptyFolders);
+        Assert.False(loaded.IncludeHiddenSystemReadOnly);
         CleanupTarget Target(string id, bool selected) => new() { Id = id, ModuleId = "x", Category = "c", Name = "n", DefaultSelected = selected };
         Assert.False(CleanupSelection.IsSelected(Target("TEMP:windows", true), loaded.Selections));
         Assert.True(CleanupSelection.IsSelected(Target("browser:edge:cookies:alice", false), loaded.Selections));
         Assert.True(CleanupSelection.IsSelected(Target("temp:user:new", true), loaded.Selections));
         Assert.False(CleanupSelection.IsSelected(Target("browser:chrome:cookies:new", false), loaded.Selections));
+    }
+
+    private (TempFilesModule Module, CleanupTarget Target, string File) PlanFixture()
+    {
+        string file = Create(Path.Combine("Windows", "Temp", "planned.tmp"), 42);
+        var module = new TempFilesModule();
+        return (module, Assert.Single(module.Discover(Context(), CancellationToken.None)), file);
+    }
+
+    private static CleanupTarget Fake(string id, string? volume, string? application = null) => new()
+    {
+        Id = id, ModuleId = "fake", Category = "c", Name = id, Volume = volume,
+        RequiredClosedProcesses = application == null ? [] : ["fake-process"], ApplicationName = application
+    };
+
+    [Fact]
+    public void PlanKeepsOnlyTargetsOnTheRequestedVolumeAndSkipsRunningApplications()
+    {
+        var targets = new[] { Fake("c1", @"C:\"), Fake("d1", @"D:\"), Fake("c2", @"C:\", "Browser"), Fake("unknown", null) };
+
+        var plan = CleanupPlan.Create(targets, "c:", TimeSpan.FromMinutes(5), DateTime.UtcNow, runningApplications: _ => ["Browser"]);
+
+        Assert.Equal(@"C:\", plan.Volume);
+        Assert.Equal(["c1"], plan.Targets.Select(t => t.Id));
+        Assert.Equal(["c2"], plan.Skipped.Select(t => t.Id));
+        Assert.Equal(["Browser"], plan.RunningApplications);
+        var all = CleanupPlan.Create(targets, null, TimeSpan.FromMinutes(5), DateTime.UtcNow, runningApplications: _ => []);
+        Assert.Equal(4, all.Targets.Count);
+    }
+
+    [Fact]
+    public void ExpiredPlanRemovesNothing()
+    {
+        var (module, target, file) = PlanFixture();
+        var created = DateTime.UtcNow;
+        var plan = CleanupPlan.Create([target], null, TimeSpan.FromMinutes(5), created, runningApplications: _ => []);
+
+        var report = CleanupCatalog.Execute(plan, new DelegateCleanupLog(_ => { }), CancellationToken.None, created.AddMinutes(6), [module], runningApplications: _ => []);
+
+        Assert.True(report.Expired);
+        Assert.Empty(report.Targets);
+        Assert.True(File.Exists(file));
+    }
+
+    [Fact]
+    public void PlanExecutionRunsConfirmedTargetsAndMeasuresFreeSpace()
+    {
+        var (module, target, file) = PlanFixture();
+        var plan = CleanupPlan.Create([target], target.Volume, TimeSpan.FromMinutes(5), DateTime.UtcNow, runningApplications: _ => []);
+
+        var report = CleanupCatalog.Execute(plan, new DelegateCleanupLog(_ => { }), CancellationToken.None, DateTime.UtcNow, [module], runningApplications: _ => []);
+
+        Assert.False(report.Expired);
+        Assert.Equal(new CleanupResult(1, 42, 0), report.Total);
+        Assert.False(File.Exists(file));
+        var space = Assert.Single(report.Space);
+        Assert.Equal(target.Volume, space.Volume);
+        Assert.True(space.FreeBefore > 0 && space.FreeAfter > 0);
+    }
+
+    [Fact]
+    public void PlanSkipsTargetWhoseApplicationStartedAfterConfirmation()
+    {
+        var (module, temp, file) = PlanFixture();
+        var target = new CleanupTarget
+        {
+            Id = temp.Id, ModuleId = temp.ModuleId, Category = temp.Category, Name = temp.Name, Volume = temp.Volume, State = temp.State,
+            RequiredClosedProcesses = ["fake-process"], ApplicationName = "Browser"
+        };
+        var plan = CleanupPlan.Create([target], null, TimeSpan.FromMinutes(5), DateTime.UtcNow, runningApplications: _ => []);
+        var messages = new List<string>();
+
+        var report = CleanupCatalog.Execute(plan, new DelegateCleanupLog(messages.Add), CancellationToken.None, DateTime.UtcNow, [module], runningApplications: _ => ["Browser"]);
+
+        var skipped = Assert.Single(report.SkippedTargets);
+        Assert.Contains("started after", skipped.SkipReason);
+        Assert.True(File.Exists(file));
+        Assert.Contains(messages, m => m.Contains("Skipped", StringComparison.Ordinal));
     }
 
     private sealed class ThrowingModule : ICleanupModule

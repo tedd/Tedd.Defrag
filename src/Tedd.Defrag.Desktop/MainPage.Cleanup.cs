@@ -48,6 +48,15 @@ public partial class MainPage
 
     private void OnCleanup(object? sender, EventArgs e) => ShowPage(PageView.Cleanup);
 
+    /// <summary>A confirmed plan expires if it is not started in time; the selection is then shown again.</summary>
+    private static readonly TimeSpan CleanupPlanLifetime = TimeSpan.FromMinutes(15);
+
+    private CleanupOptions CurrentCleanupOptions => new()
+    {
+        IncludeHiddenSystemReadOnly = _cleanupSettings.IncludeHiddenSystemReadOnly,
+        RemoveEmptyFolders = _cleanupSettings.RemoveEmptyFolders
+    };
+
     private void RestoreCleanupSettings()
     {
         _restoringCleanup = true;
@@ -55,6 +64,8 @@ public partial class MainPage
         {
             _cleanupSettings = _store.CleanupSettings;
             CleanupBeforeDefragSwitch.IsToggled = _cleanupSettings.RunBeforeDefrag;
+            CleanupHiddenSwitch.IsToggled = _cleanupSettings.IncludeHiddenSystemReadOnly;
+            CleanupEmptyFoldersSwitch.IsToggled = _cleanupSettings.RemoveEmptyFolders;
         }
         catch (Exception exception) { System.Diagnostics.Debug.WriteLine($"Unable to restore cleanup settings: {exception}"); }
         finally { _restoringCleanup = false; }
@@ -74,6 +85,20 @@ public partial class MainPage
         SaveCleanupSettings();
     }
 
+    private void OnCleanupOptionToggled(object? sender, ToggledEventArgs e)
+    {
+        if (_restoringCleanup) return;
+        _cleanupSettings = _cleanupSettings with
+        {
+            IncludeHiddenSystemReadOnly = CleanupHiddenSwitch.IsToggled,
+            RemoveEmptyFolders = CleanupEmptyFoldersSwitch.IsToggled
+        };
+        SaveCleanupSettings();
+        // The options are part of each target, so the estimates change: scan again.
+        _cleanupTargets = null;
+        if (!CleanupBusy) _ = ScanCleanup();
+    }
+
     private bool IsCleanupSelected(CleanupTarget target) => CleanupSelection.IsSelected(target, _cleanupSettings.Selections);
 
     private async void OnCleanupScan(object? sender, EventArgs e)
@@ -89,7 +114,8 @@ public partial class MainPage
         try
         {
             var log = CleanupLog;
-            var targets = await Task.Run(() => CleanupCatalog.Discover(CleanupContext.ForMachine(), log, cancellation.Token), cancellation.Token);
+            var options = CurrentCleanupOptions;
+            var targets = await Task.Run(() => CleanupCatalog.Discover(CleanupContext.ForMachine(options), log, cancellation.Token), cancellation.Token);
             _cleanupTargets = targets;
             _cleanupEstimates.Clear();
             RenderCleanup();
@@ -122,56 +148,61 @@ public partial class MainPage
         var selected = _cleanupTargets.Where(IsCleanupSelected).ToList();
         if (selected.Count == 0) { await DisplayAlertAsync("Clean up", "Select at least one item to clean.", "Close"); return; }
 
-        var running = CleanupCatalog.RunningApplications(selected);
-        if (running.Count > 0)
+        var estimates = new Dictionary<string, CleanupEstimate>(_cleanupEstimates, StringComparer.OrdinalIgnoreCase);
+        var plan = await Task.Run(() => CleanupPlan.Create(selected, volume: null, CleanupPlanLifetime, DateTime.UtcNow, estimates));
+        if (plan.Skipped.Count > 0)
         {
-            string names = string.Join(", ", running);
+            string names = string.Join(", ", plan.RunningApplications);
             if (!await DisplayAlertAsync("Close applications first",
                 $"{names} must be closed before its cache or cookies can be removed. A browser can keep running in the background after its last window closes; check the notification area or Task Manager.\n\nClose {names} and select Clean selected again, or continue without these items.",
                 "Continue without them", "Cancel")) return;
-            selected.RemoveAll(t => CleanupCatalog.RequiresClosed(t, running));
-            if (selected.Count == 0) return;
+            if (plan.Targets.Count == 0) return;
         }
 
-        long bytes = selected.Sum(t => _cleanupEstimates.TryGetValue(t.Id, out var estimate) ? estimate.Bytes : 0);
-        string details = $"Remove {selected.Count:N0} selected items" + (bytes > 0 ? $" (about {Format.Bytes(bytes)})" : "") + "? Removed files cannot be restored.";
-        var warnings = selected.Select(t => t.Warning).OfType<string>().Distinct().ToList();
+        long bytes = plan.Estimates.Values.Sum(estimate => estimate.Bytes);
+        string details = $"Remove {plan.Targets.Count:N0} selected items" + (bytes > 0 ? $" (about {Format.Bytes(bytes)})" : "") + "? Removed files cannot be restored.";
+        var warnings = plan.Targets.Select(t => t.Warning).OfType<string>().Distinct().ToList();
         if (warnings.Count > 0) details += "\n\n" + string.Join("\n", warnings.Select(w => "•  " + w));
         if (!await DisplayAlertAsync("Clean up", details, "Clean now", "Cancel")) return;
 
         var cancellation = BeginCleanupWork("Cleaning…");
         try
         {
-            var result = await RunCleanup(selected, cancellation.Token, text => CleanupStatus.Text = text);
-            CleanupStatus.Text = DescribeCleanupResult(result);
-            FooterStatus.Text = "Clean up · " + DescribeCleanupResult(result);
-            await ScanTargets(selected, cancellation.Token);
+            var report = await ExecuteCleanupPlan(plan, cancellation.Token, text => CleanupStatus.Text = text);
+            CleanupStatus.Text = DescribeCleanupReport(report);
+            FooterStatus.Text = "Clean up · " + DescribeCleanupReport(report);
+            if (!report.Expired) await ScanTargets(plan.Targets, cancellation.Token);
         }
         catch (OperationCanceledException) { CleanupStatus.Text = "Cleanup stopped. Items removed before the stop stay removed."; }
         catch (Exception exception) { CleanupStatus.Text = $"Cleanup failed: {exception.Message}"; CleanupLog.Write($"Cleanup failed: {exception}"); }
         finally { EndCleanupWork(); }
     }
 
-    private Task<CleanupResult> RunCleanup(IReadOnlyList<CleanupTarget> targets, CancellationToken token, Action<string> status)
+    private Task<CleanupReport> ExecuteCleanupPlan(CleanupPlan plan, CancellationToken token, Action<string> status)
     {
         var log = CleanupLog;
-        log.Write($"Cleanup started: {targets.Count} items.");
-        return Task.Run(() => CleanupCatalog.Clean(targets, log, token,
+        return Task.Run(() => CleanupCatalog.Execute(plan, log, token, DateTime.UtcNow,
             starting: target => MainThread.BeginInvokeOnMainThread(() => status($"Cleaning {CleanupCatalog.Describe(target)}…"))), token);
     }
 
-    private string DescribeCleanupResult(CleanupResult result)
+    private string DescribeCleanupReport(CleanupReport report)
     {
-        string text = $"Removed {result.ItemsRemoved:N0} files · {Format.Bytes(result.BytesRemoved)}.";
-        if (result.Failed > 0) text += $" {result.Failed:N0} items were in use or protected and stay. Details: {CleanupLog.Path}";
+        if (report.Expired) return "The confirmed cleanup expired before it started. Nothing was removed; review the selection and confirm again.";
+        var total = report.Total;
+        string text = $"Removed {total.ItemsRemoved:N0} files · {Format.Bytes(total.BytesRemoved)}.";
+        foreach (var space in report.Space)
+            text += $" Free space on {space.Volume} changed by {(space.Change < 0 ? "−" : "+")}{Format.Bytes(Math.Abs(space.Change))} (other activity also counts).";
+        int skipped = report.SkippedTargets.Count();
+        if (skipped > 0) text += $" {skipped:N0} items were skipped.";
+        if (total.Failed > 0 || skipped > 0) text += $" {(total.Failed > 0 ? $"{total.Failed:N0} items were in use or protected and stay. " : "")}Details: {CleanupLog.Path}";
         return text;
     }
 
-    /// <summary>The cleanup that runs before a job, fixed when the user confirms the job.</summary>
-    private sealed record CleanupPlan(IReadOnlyList<CleanupTarget> Targets, IReadOnlyList<CleanupTarget> Skipped, IReadOnlyList<string> Running);
-
-    /// <summary>Finds the saved cleanup selection on this machine now. Returns null when cleanup before defrag is off or fails.</summary>
-    private async Task<CleanupPlan?> PlanCleanupBeforeDefrag()
+    /// <summary>
+    /// Makes the plan for the cleanup that runs before a job on <paramref name="volume"/>: the saved selection,
+    /// limited to that volume. Returns null when cleanup before defrag is off or the plan cannot be made.
+    /// </summary>
+    private async Task<CleanupPlan?> PlanCleanupBeforeDefrag(string volume)
     {
         if (!_cleanupSettings.RunBeforeDefrag) return null;
         if (CleanupBusy)
@@ -182,13 +213,11 @@ public partial class MainPage
         try
         {
             var log = CleanupLog;
+            var options = CurrentCleanupOptions;
             return await Task.Run(() =>
             {
-                var selected = CleanupCatalog.Discover(CleanupContext.ForMachine(), log, CancellationToken.None).Where(IsCleanupSelected).ToList();
-                var running = CleanupCatalog.RunningApplications(selected);
-                var skipped = selected.Where(t => CleanupCatalog.RequiresClosed(t, running)).ToList();
-                selected.RemoveAll(t => CleanupCatalog.RequiresClosed(t, running));
-                return new CleanupPlan(selected, skipped, running);
+                var selected = CleanupCatalog.Discover(CleanupContext.ForMachine(options), log, CancellationToken.None).Where(IsCleanupSelected).ToList();
+                return CleanupPlan.Create(selected, volume, CleanupPlanLifetime, DateTime.UtcNow);
             });
         }
         catch (Exception exception)
@@ -202,17 +231,17 @@ public partial class MainPage
     private static string DescribeCleanupPlan(CleanupPlan? plan)
     {
         if (plan == null) return "";
-        if (plan.Targets.Count == 0 && plan.Skipped.Count == 0) return "\n\nClean up before defrag: no items are selected.";
+        if (plan.Targets.Count == 0 && plan.Skipped.Count == 0) return $"\n\nClean up before defrag: no selected items are on {plan.Volume}.";
         var text = new System.Text.StringBuilder();
         if (plan.Targets.Count > 0)
         {
-            text.Append("\n\nClean up runs first and removes:");
+            text.Append($"\n\nClean up runs first and removes, on {plan.Volume}:");
             foreach (var target in plan.Targets) text.Append("\n•  ").Append(CleanupCatalog.Describe(target));
             foreach (var warning in plan.Targets.Select(t => t.Warning).OfType<string>().Distinct())
                 text.Append("\n⚠  ").Append(warning);
         }
         if (plan.Skipped.Count > 0)
-            text.Append($"\n\nSkipped because {string.Join(", ", plan.Running)} is running: {string.Join(", ", plan.Skipped.Select(t => t.Name + (t.User == null ? "" : $" ({t.User})")).Distinct())}. " +
+            text.Append($"\n\nSkipped because {string.Join(", ", plan.RunningApplications)} is running: {string.Join(", ", plan.Skipped.Select(t => t.Name + (t.User == null ? "" : $" ({t.User})")).Distinct())}. " +
                 "A browser can keep running in the background after its last window closes.");
         return text.ToString();
     }
@@ -220,16 +249,13 @@ public partial class MainPage
     /// <summary>Runs a confirmed cleanup plan before a job. Errors are logged and never stop the job.</summary>
     private async Task RunCleanupBeforeDefrag(CleanupPlan? plan)
     {
-        if (plan == null) return;
-        foreach (var skipped in plan.Skipped)
-            CleanupLog.Write($"Skipped {CleanupCatalog.Describe(skipped)}: {skipped.ApplicationName} is running.");
-        if (plan.Targets.Count == 0) return;
+        if (plan == null || plan.Targets.Count == 0) return;
         var cancellation = BeginCleanupWork("Cleaning up before defrag…");
         FooterStatus.Text = "●  Cleaning up before defrag…";
         try
         {
-            var result = await RunCleanup(plan.Targets, cancellation.Token, text => FooterStatus.Text = "●  " + text);
-            string summary = DescribeCleanupResult(result) + (plan.Running.Count > 0 ? $" Skipped while running: {string.Join(", ", plan.Running)}." : "");
+            var report = await ExecuteCleanupPlan(plan, cancellation.Token, text => FooterStatus.Text = "●  " + text);
+            string summary = DescribeCleanupReport(report);
             FooterStatus.Text = "Clean up · " + summary;
             CleanupStatus.Text = summary;
             _cleanupTargets = null; // Estimates are stale now; the next page visit scans again.

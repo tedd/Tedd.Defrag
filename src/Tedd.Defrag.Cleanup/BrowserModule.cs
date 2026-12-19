@@ -25,6 +25,7 @@ public sealed class BrowserModule : FileCleanupModule
     public override IReadOnlyList<CleanupTarget> Discover(CleanupContext context, CancellationToken token)
     {
         var targets = new List<CleanupTarget>();
+        var policy = CleanupRoots.For(context);
         foreach (var browser in ChromiumBrowsers)
             foreach (var user in context.Users)
             {
@@ -38,7 +39,7 @@ public sealed class BrowserModule : FileCleanupModule
                     .Where(DirectoryExists).Select(p => new CleanupPath(p, CleanupPathKind.DirectoryContents)).ToList();
                 var cookies = profiles.SelectMany(p => ChromiumCookieFiles.Select(c => Path.Combine(p, c)))
                     .Where(File.Exists).Select(p => new CleanupPath(p, CleanupPathKind.File)).ToList();
-                AddTargets(targets, browser.Key, browser.Name, browser.Process, user, profiles.Count, caches, cookies);
+                AddTargets(targets, context, policy, browser.Key, browser.Name, browser.Process, user, profiles.Count, caches, cookies);
             }
         foreach (var user in context.Users)
         {
@@ -52,12 +53,12 @@ public sealed class BrowserModule : FileCleanupModule
                 .Where(DirectoryExists).Select(p => new CleanupPath(p, CleanupPathKind.DirectoryContents)).ToList();
             var cookies = roamingProfiles.SelectMany(p => FirefoxCookieFiles.Select(c => Path.Combine(p, c)))
                 .Where(File.Exists).Select(p => new CleanupPath(p, CleanupPathKind.File)).ToList();
-            AddTargets(targets, "firefox", "Mozilla Firefox", "firefox", user, Math.Max(roamingProfiles.Count, localProfiles.Count), caches, cookies);
+            AddTargets(targets, context, policy, "firefox", "Mozilla Firefox", "firefox", user, Math.Max(roamingProfiles.Count, localProfiles.Count), caches, cookies);
         }
         return targets;
     }
 
-    private void AddTargets(List<CleanupTarget> targets, string key, string browser, string process, UserProfile user, int profiles,
+    private void AddTargets(List<CleanupTarget> targets, CleanupContext context, RootPolicy policy, string key, string browser, string process, UserProfile user, int profiles,
         List<CleanupPath> caches, List<CleanupPath> cookies)
     {
         string profileText = profiles == 1 ? "1 browser profile" : $"{profiles} browser profiles";
@@ -67,18 +68,18 @@ public sealed class BrowserModule : FileCleanupModule
             {
                 Id = $"browser:{key}:cache:{userKey}", ModuleId = Id, Category = browser, Name = "Cache", User = user.Name,
                 Description = $"Downloaded copies of web pages, scripts and images · {profileText}. Pages load more slowly until the cache fills again.",
-                DefaultSelected = true, RequiredClosedProcesses = [process], ApplicationName = browser,
-                State = new FileCleanupState(caches, TimeSpan.Zero)
+                DefaultSelected = context.IsCurrentUser(user), Volume = VolumeOf(caches), RequiredClosedProcesses = [process], ApplicationName = browser,
+                State = new FileCleanupState(caches, TimeSpan.Zero, context.Options, policy)
             });
         if (cookies.Count > 0)
             targets.Add(new CleanupTarget
             {
                 Id = $"browser:{key}:cookies:{userKey}", ModuleId = Id, Category = browser, Name = "Cookies", User = user.Name,
                 Description = $"Site cookies · {profileText}.",
-                DefaultSelected = false,
+                DefaultSelected = false, Volume = VolumeOf(cookies),
                 Warning = $"This signs you out of all websites in {browser} and removes saved site preferences.",
                 RequiredClosedProcesses = [process], ApplicationName = browser,
-                State = new FileCleanupState(cookies, TimeSpan.Zero)
+                State = new FileCleanupState(cookies, TimeSpan.Zero, context.Options, policy)
             });
     }
 }
