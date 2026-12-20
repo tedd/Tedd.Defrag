@@ -24,6 +24,7 @@ public sealed class FakeDrive : IJobVolume
     private readonly List<(long Start, long End, ulong FileId)> _inFlightDestinations = [];
     private readonly List<FileLayout> _scanOnlyAnomalies = [];
     private readonly HashSet<long> _scanBitmapFreeOverrideClusters = [];
+    private readonly HashSet<long> _externallyRelocatedClusters = [];
     private readonly long _payloadSeed;
 
     private int _activeMoves;
@@ -374,6 +375,7 @@ public sealed class FakeDrive : IJobVolume
             long dest = FindFreeRunLocked(ext.Length);
             if (dest < 0) return false;
             ApplyPhysicalMoveLocked(file, new PlannedMove(file.FileId, 0, ext.Vcn, ext.Lcn, dest, ext.Length));
+            for (long lcn = dest; lcn < dest + ext.Length; lcn++) _externallyRelocatedClusters.Add(lcn);
             return true;
         }
     }
@@ -693,7 +695,7 @@ public sealed class FakeDrive : IJobVolume
             if (!_clusters[dstLcn].IsFree)
             {
                 if (firstCollisionLcn < 0) firstCollisionLcn = dstLcn;
-                if (_clusters[dstLcn].IsExternalAllocation) hitExternalAllocation = true;
+                if (_clusters[dstLcn].IsExternalAllocation || _externallyRelocatedClusters.Contains(dstLcn)) hitExternalAllocation = true;
                 else hitOtherAllocation = true;
             }
         }
@@ -1003,21 +1005,23 @@ public sealed class FakeDrive : IJobVolume
         }
     }
 
-    /// <summary>Counts movable data files whose first LCN is out of order according to the given comparison.</summary>
+    /// <summary>
+    /// Counts movable data files that violate the expected sort order along ascending physical LCN.
+    /// Correctly handles tied keys (e.g. equal sizes or timestamps) without depending on unstable tie-breaking.
+    /// </summary>
     public int CountOutOfOrderMovableFiles(Comparison<FakeDriveFile> orderComparison, Func<FakeDriveFile, bool>? filter = null)
     {
         lock (_gate)
         {
-            var list = _files.Where(f => !f.Deleted && f.IsOrdinaryMovableData && (filter == null || filter(f))).ToList();
-            list.Sort(orderComparison);
-            long prev = -1;
+            var byPhysicalLcn = _files
+                .Where(f => !f.Deleted && f.IsOrdinaryMovableData && f.Extents.Count > 0 && (filter == null || filter(f)))
+                .OrderBy(f => f.Extents[0].Lcn)
+                .ToList();
             int outOfOrder = 0;
-            foreach (var file in list)
+            for (int i = 1; i < byPhysicalLcn.Count; i++)
             {
-                if (file.Extents.Count == 0) continue;
-                long lcn = file.Extents[0].Lcn;
-                if (lcn < prev) outOfOrder++;
-                prev = lcn;
+                if (orderComparison(byPhysicalLcn[i - 1], byPhysicalLcn[i]) > 0)
+                    outOfOrder++;
             }
             return outOfOrder;
         }

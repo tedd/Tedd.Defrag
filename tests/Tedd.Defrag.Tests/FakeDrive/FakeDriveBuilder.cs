@@ -299,10 +299,12 @@ public sealed class FakeDriveBuilder
     /// <summary>
     /// Applies a failure policy to <paramref name="count"/> deterministically chosen movable files on the drive.
     /// </summary>
-    public FakeDriveBuilder ApplyFailurePolicyToFiles(int count, FakeFileFailurePolicy policy, int seed, int succeedMovesBeforeFailure = 0)
+    public FakeDriveBuilder ApplyFailurePolicyToFiles(int count, FakeFileFailurePolicy policy, int seed, int succeedMovesBeforeFailure = 0, bool fragmentedOnly = false)
     {
         var random = new Random(seed);
-        var candidates = _drive.Files.Where(f => f.IsOrdinaryMovableData && f.FailurePolicy == FakeFileFailurePolicy.None).ToList();
+        var candidates = _drive.Files
+            .Where(f => f.IsOrdinaryMovableData && f.FailurePolicy == FakeFileFailurePolicy.None && (!fragmentedOnly || f.Extents.Count > 1))
+            .ToList();
         for (int i = candidates.Count - 1; i > 0; i--)
         {
             int j = random.Next(i + 1);
