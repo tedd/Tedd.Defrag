@@ -664,7 +664,15 @@ public partial class MainPage : ContentPage
         UpdateInputApplicability();
         if (InvalidInput(operation) is { } invalid)
         {
-            ShowPage(PageView.Settings); AdvancedPanel.IsVisible = true; invalid.Focus(); return;
+            ShowPage(PageView.Settings);
+            if (invalid == SnapshotMaxFragmentEntry)
+            {
+                SnapshotAdvancedPanel.IsVisible = true;
+                SnapshotAdvancedToggle.Text = "Hide options";
+            }
+            else AdvancedPanel.IsVisible = true;
+            invalid.Focus();
+            return;
         }
         _submitting = true; UpdateVolumeActions();
         try
@@ -956,6 +964,11 @@ public partial class MainPage : ContentPage
     {
         CompressionSettingsPanel.IsVisible = !CompressionSettingsPanel.IsVisible;
         CompressionSettingsToggle.Text = CompressionSettingsPanel.IsVisible ? "Hide options" : "Show options";
+    }
+    private void OnToggleSnapshotAdvanced(object? sender, EventArgs e)
+    {
+        SnapshotAdvancedPanel.IsVisible = !SnapshotAdvancedPanel.IsVisible;
+        SnapshotAdvancedToggle.Text = SnapshotAdvancedPanel.IsVisible ? "Hide options" : "Advanced options";
     }
     private void OnOpenLastReport(object? sender, EventArgs e)
     {
@@ -1296,6 +1309,10 @@ public partial class MainPage : ContentPage
             ExcludeSviSwitch.IsToggled = settings.ExcludeSystemVolumeInformation;
             AlignVssSwitch.IsToggled = settings.AlignToVssBlockSize;
             SnapshotMaxFragmentEntry.Text = ValueOrDefault(settings.SnapshotMaxFragmentMiB, SnapshotPolicy.DefaultMaxFragmentMiB.ToString(CultureInfo.InvariantCulture));
+            bool hasCustomSnapshotAdvanced = !settings.ExcludeSystemVolumeInformation || !settings.AlignToVssBlockSize ||
+                !string.Equals(SnapshotMaxFragmentEntry.Text, SnapshotPolicy.DefaultMaxFragmentMiB.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+            SnapshotAdvancedPanel.IsVisible = hasCustomSnapshotAdvanced;
+            SnapshotAdvancedToggle.Text = hasCustomSnapshotAdvanced ? "Hide options" : "Advanced options";
             UpdateSnapshotModeDescription();
 
             foreach (var item in settings.SelectedPaths ?? [])
@@ -1408,9 +1425,9 @@ public partial class MainPage : ContentPage
         if (SnapshotModeDescription == null) return;
         SnapshotModeDescription.Text = SelectedSnapshotMode() switch
         {
-            SnapshotHandlingMode.Block => "Refuses all disk-modifying operations when active Volume Shadow Copies are detected. Analysis and previews remain available.",
-            SnapshotHandlingMode.Allow => "Permits all operations when shadow copies exist and skips the VSS fragment-size cap. Warnings are still shown before and during jobs.",
-            _ => "Allows targeted defragmentation with VSS safeguards (16 KiB alignment and fragment-size cap) and Windows maintenance; blocks high-churn operations while shadow copies exist."
+            SnapshotHandlingMode.Block => "Blocks disk-modifying operations when shadow copies exist. Analysis and previews stay available.",
+            SnapshotHandlingMode.Allow => "Allows all operations when shadow copies exist, with warnings before and during runs.",
+            _ => "Safeguards shadow copies during targeted defragmentation and blocks high-churn operations while snapshots exist."
         };
     }
     private static VolumeSnapshotInfo? EffectiveSnapshots(VolumeInfo? volume, VolumeSession? session) =>
@@ -1655,7 +1672,8 @@ public partial class MainPage : ContentPage
         var details = new List<string>(5);
         if (exclusions > 0) details.Add($"{exclusions:N0} {(exclusions == 1 ? "exclusion" : "exclusions")}");
         if (_compressionRules.Count > 0) details.Add($"{_compressionRules.Count:N0} compression {(_compressionRules.Count == 1 ? "rule" : "rules")}");
-        details.Add($"snapshots {SelectedSnapshotMode().ToString().ToLowerInvariant()}");
+        if (SelectedSnapshotMode() is var snapshotMode && snapshotMode != SnapshotHandlingMode.Protect)
+            details.Add(snapshotMode == SnapshotHandlingMode.Block ? "snapshots blocked" : "snapshots warn-only");
         details.Add($"{fragments}+ fragments");
         if (sizeFiltered) details.Add("size-filtered");
         ScopeSummary.Text = string.Join(" · ", details);

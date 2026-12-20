@@ -50,8 +50,14 @@ public partial class MainPage
     private void OnReviewInput(object? sender, EventArgs e)
     {
         ShowPage(PageView.Settings);
-        AdvancedPanel.IsVisible = true;
-        InvalidInput(_selectedPolicy.Operation)?.Focus();
+        var invalid = InvalidInput(_selectedPolicy.Operation);
+        if (invalid == SnapshotMaxFragmentEntry)
+        {
+            SnapshotAdvancedPanel.IsVisible = true;
+            SnapshotAdvancedToggle.Text = "Hide options";
+        }
+        else AdvancedPanel.IsVisible = true;
+        invalid?.Focus();
     }
 
     private void UpdateInputApplicability()

@@ -385,28 +385,31 @@
               <Grid ColumnDefinitions="*,260" ColumnSpacing="20">
                 <VerticalStackLayout Spacing="2" VerticalOptions="Center">
                   <Label Text="Snapshot handling" FontSize="13" FontFamily="OpenSansSemibold" />
-                  <Label x:Name="SnapshotModeDescription" Text="Allows targeted defragmentation with VSS safeguards and Windows maintenance; blocks high-churn operations while shadow copies exist." FontSize="11" TextColor="{DynamicResource Muted}" LineHeight="1.3" />
+                  <Label x:Name="SnapshotModeDescription" Text="Safeguards shadow copies during targeted defragmentation and blocks high-churn operations while snapshots exist." FontSize="11" TextColor="{DynamicResource Muted}" LineHeight="1.3" />
                 </VerticalStackLayout>
                 <Picker x:Name="SnapshotModePicker" Grid.Column="1" Title="Snapshot handling" SelectedIndexChanged="OnSnapshotSettingsChanged" VerticalOptions="Center" />
               </Grid>
-              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
-                <VerticalStackLayout Spacing="2" VerticalOptions="Center">
-                  <Label Text="Exclude System Volume Information" FontSize="13" FontFamily="OpenSansSemibold" />
-                  <Label Text="Always keep shadow-copy storage and System Restore data out of custom relocation, compression, and ReFS deduplication." FontSize="11" TextColor="{DynamicResource Muted}" LineHeight="1.3" />
+              <Button x:Name="SnapshotAdvancedToggle" Text="Advanced options" Clicked="OnToggleSnapshotAdvanced" BackgroundColor="Transparent" TextColor="{DynamicResource Accent}" HorizontalOptions="Start" Padding="0,2" MinimumHeightRequest="26" FontSize="11" />
+              <VerticalStackLayout x:Name="SnapshotAdvancedPanel" IsVisible="False" Spacing="10">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
+                  <VerticalStackLayout Spacing="2" VerticalOptions="Center">
+                    <Label Text="Exclude System Volume Information" FontSize="13" FontFamily="OpenSansSemibold" />
+                    <Label Text="Keep shadow-copy storage and System Restore data out of relocation, compression, and deduplication." FontSize="11" TextColor="{DynamicResource Muted}" LineHeight="1.3" />
+                  </VerticalStackLayout>
+                  <Switch x:Name="ExcludeSviSwitch" Grid.Column="1" IsToggled="True" VerticalOptions="Center" Toggled="OnSnapshotSettingsChanged" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
+                  <VerticalStackLayout Spacing="2" VerticalOptions="Center">
+                    <Label Text="Align relocations for snapshots" FontSize="13" FontFamily="OpenSansSemibold" />
+                    <Label Text="Helps avoid unnecessary copy-on-write growth when shadow copies are active." FontSize="11" TextColor="{DynamicResource Muted}" LineHeight="1.3" />
+                  </VerticalStackLayout>
+                  <Switch x:Name="AlignVssSwitch" Grid.Column="1" IsToggled="True" VerticalOptions="Center" Toggled="OnSnapshotSettingsChanged" />
+                </Grid>
+                <VerticalStackLayout Spacing="4">
+                  <Label Text="MAX FRAGMENT SIZE WITH SNAPSHOTS · MiB" FontSize="9" TextColor="{DynamicResource Muted}" />
+                  <local:ConstrainedEntry x:Name="SnapshotMaxFragmentEntry" Text="64" Keyboard="Numeric" Placeholder="64 · 0 = unlimited" />
+                  <Label Text="In Protect mode, larger fragments stay in place while shadow copies exist (default 64 MiB; 0 = unlimited)." FontSize="10" TextColor="{DynamicResource SubtleText}" LineHeight="1.35" />
                 </VerticalStackLayout>
-                <Switch x:Name="ExcludeSviSwitch" Grid.Column="1" IsToggled="True" VerticalOptions="Center" Toggled="OnSnapshotSettingsChanged" />
-              </Grid>
-              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
-                <VerticalStackLayout Spacing="2" VerticalOptions="Center">
-                  <Label Text="Align relocations to 16 KiB VSS blocks" FontSize="13" FontFamily="OpenSansSemibold" />
-                  <Label Text="In Protect mode, aligns destinations to VolSnap's 16 KiB copy-on-write block boundary when cluster size is smaller than 16 KiB." FontSize="11" TextColor="{DynamicResource Muted}" LineHeight="1.3" />
-                </VerticalStackLayout>
-                <Switch x:Name="AlignVssSwitch" Grid.Column="1" IsToggled="True" VerticalOptions="Center" Toggled="OnSnapshotSettingsChanged" />
-              </Grid>
-              <VerticalStackLayout Spacing="4">
-                <Label Text="MAX FRAGMENT SIZE WITH SNAPSHOTS · MiB" FontSize="9" TextColor="{DynamicResource Muted}" />
-                <local:ConstrainedEntry x:Name="SnapshotMaxFragmentEntry" Text="64" Keyboard="Numeric" Placeholder="64 · 0 = unlimited" />
-                <Label Text="In Protect mode, preserves extents at or above this size in place when shadow copies exist (default 64 MiB, matching Windows Defrag). Set to 0 for no size cap." FontSize="10" TextColor="{DynamicResource SubtleText}" LineHeight="1.35" />
               </VerticalStackLayout>
             </VerticalStackLayout>
           </Border>
