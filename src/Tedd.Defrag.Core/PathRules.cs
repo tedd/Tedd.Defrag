@@ -10,11 +10,29 @@ public sealed class PathRules
     private static readonly TimeSpan MatchTimeout = TimeSpan.FromMilliseconds(100);
     private readonly CompiledRule[] _selected;
     private readonly CompiledRule[] _excluded;
+    private readonly bool _excludeSystemVolumeInformation;
 
-    public PathRules(IEnumerable<PathRule> selected, IEnumerable<PathRule> excluded)
+    public PathRules(IEnumerable<PathRule> selected, IEnumerable<PathRule> excluded, bool excludeSystemVolumeInformation = false)
     {
         _selected = Compile(selected);
         _excluded = Compile(excluded);
+        _excludeSystemVolumeInformation = excludeSystemVolumeInformation;
+    }
+
+    public static PathRules ForJob(JobRequest request) =>
+        new(request.SelectedPaths, request.Exclusions, request.Snapshots.ExcludeSystemVolumeInformation);
+
+    public static bool IsSystemVolumeInformationPath(ReadOnlySpan<char> path)
+    {
+        ReadOnlySpan<char> span = path;
+        if (span.StartsWith(@"\\?\".AsSpan(), StringComparison.Ordinal)) span = span[4..];
+        if (span.Length < 3 || !char.IsAsciiLetter(span[0]) || span[1] != ':' || (span[2] != '\\' && span[2] != '/'))
+            return false;
+        span = span[3..];
+        const string svi = "System Volume Information";
+        if (span.Length < svi.Length) return false;
+        if (!span[..svi.Length].Equals(svi.AsSpan(), StringComparison.OrdinalIgnoreCase)) return false;
+        return span.Length == svi.Length || span[svi.Length] == '\\' || span[svi.Length] == '/';
     }
 
     public static string Normalize(string path)
@@ -30,25 +48,25 @@ public sealed class PathRules
         catch (ArgumentException exception) { throw new ArgumentException("Invalid file rule.", exception); }
     }
 
-    public bool HasExclusions => _excluded.Length > 0;
+    public bool HasExclusions => _excluded.Length > 0 || _excludeSystemVolumeInformation;
     public bool HasSelections => _selected.Length > 0;
-    public bool IsExcluded(string path) => MatchesAny(_excluded, path, timeoutMatches: true);
+    public bool IsExcluded(string path) => (_excludeSystemVolumeInformation && IsSystemVolumeInformationPath(path)) || MatchesAny(_excluded, path, timeoutMatches: true);
     public bool IsSelected(string path) => _selected.Length == 0 || MatchesAny(_selected, path, timeoutMatches: false);
 
-    public bool IsExcluded(ReadOnlySpan<char> path) => _excluded.Length > 0 && MatchesAnySpan(_excluded, path, timeoutMatches: true);
+    public bool IsExcluded(ReadOnlySpan<char> path) => (_excludeSystemVolumeInformation && IsSystemVolumeInformationPath(path)) || (_excluded.Length > 0 && MatchesAnySpan(_excluded, path, timeoutMatches: true));
     public bool IsSelected(ReadOnlySpan<char> path) => _selected.Length == 0 || MatchesAnySpan(_selected, path, timeoutMatches: false);
 
     public bool IsExcluded(FileTable table, int fileIndex)
-        => _excluded.Length > 0 && MatchesPathHandle(_excluded, table.Paths, table[fileIndex].Path, timeoutMatches: true);
+        => HasExclusions && MatchesPathHandle(_excluded, _excludeSystemVolumeInformation, table.Paths, table[fileIndex].Path, timeoutMatches: true);
 
     public bool IsSelected(FileTable table, int fileIndex)
-        => _selected.Length == 0 || MatchesPathHandle(_selected, table.Paths, table[fileIndex].Path, timeoutMatches: false);
+        => _selected.Length == 0 || MatchesPathHandle(_selected, false, table.Paths, table[fileIndex].Path, timeoutMatches: false);
 
     public bool IsExcluded(PathTree paths, PathHandle path)
-        => _excluded.Length > 0 && MatchesPathHandle(_excluded, paths, path, timeoutMatches: true);
+        => HasExclusions && MatchesPathHandle(_excluded, _excludeSystemVolumeInformation, paths, path, timeoutMatches: true);
 
     public bool IsSelected(PathTree paths, PathHandle path)
-        => _selected.Length == 0 || MatchesPathHandle(_selected, paths, path, timeoutMatches: false);
+        => _selected.Length == 0 || MatchesPathHandle(_selected, false, paths, path, timeoutMatches: false);
 
     private static CompiledRule[] Compile(IEnumerable<PathRule> rules) => rules.Select(CompileRule).ToArray();
 
@@ -100,11 +118,15 @@ public sealed class PathRules
         return false;
     }
 
-    private static bool MatchesPathHandle(CompiledRule[] rules, PathTree paths, PathHandle path, bool timeoutMatches)
+    private static bool MatchesPathHandle(CompiledRule[] rules, bool excludeSvi, PathTree paths, PathHandle path, bool timeoutMatches)
     {
         Span<char> stackBuf = stackalloc char[512];
         if (paths.TryFormatPath(path, stackBuf, out int written))
-            return MatchesAnySpan(rules, stackBuf.Slice(0, written), timeoutMatches);
+        {
+            ReadOnlySpan<char> formatted = stackBuf.Slice(0, written);
+            if (excludeSvi && IsSystemVolumeInformationPath(formatted)) return true;
+            return MatchesAnySpan(rules, formatted, timeoutMatches);
+        }
 
         int required = paths.GetPathCharCount(path);
         char[] rented = ArrayPool<char>.Shared.Rent(required);
@@ -112,7 +134,9 @@ public sealed class PathRules
         {
             if (!paths.TryFormatPath(path, rented, out written))
                 return timeoutMatches;
-            return MatchesAnySpan(rules, rented.AsSpan(0, written), timeoutMatches);
+            ReadOnlySpan<char> formatted = rented.AsSpan(0, written);
+            if (excludeSvi && IsSystemVolumeInformationPath(formatted)) return true;
+            return MatchesAnySpan(rules, formatted, timeoutMatches);
         }
         finally
         {

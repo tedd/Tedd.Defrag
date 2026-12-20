@@ -50,7 +50,7 @@ public static class NtfsCompression
         using var awake = request.Preview ? null : new ExecutionStateScope();
         var candidates = new List<(string Path, CompressionMode Mode, long Size)>();
         Report("Finding compression candidates", null);
-        foreach (var candidate in Enumerate(request.CompressionTargets, volume.Root, warnings, checkpoint, token))
+        foreach (var candidate in Enumerate(request.CompressionTargets, volume.Root, request.Snapshots.ExcludeSystemVolumeInformation, warnings, checkpoint, token))
         {
             if (excludedExtensions.IsExcluded(candidate.Path)) continue;
             long size = 0;
@@ -190,7 +190,7 @@ public static class NtfsCompression
     }
 
     private static IEnumerable<(string Path, CompressionMode Mode)> Enumerate(CompressionTarget[] targets, string root,
-        List<string> warnings, Action checkpoint, CancellationToken token)
+        bool excludeSystemVolumeInformation, List<string> warnings, Action checkpoint, CancellationToken token)
     {
         var compiled = targets.Select(target => (target.Mode, Rules: new PathRules([target.Rule], []))).ToArray();
         var timedOut = new HashSet<int>();
@@ -198,9 +198,10 @@ public static class NtfsCompression
         bool broad = targets.Any(target => target.Rule.Kind != PathRuleKind.Path);
         if (broad)
         {
-            foreach (string path in EnumerateFiles(root, warnings))
+            foreach (string path in EnumerateFiles(root, excludeSystemVolumeInformation, warnings))
             {
                 token.ThrowIfCancellationRequested(); checkpoint();
+                if (excludeSystemVolumeInformation && PathRules.IsSystemVolumeInformationPath(path)) continue;
                 if (ModeFor(path) is { } mode && yielded.Add(path)) yield return (path, mode);
             }
             yield break;
@@ -219,6 +220,11 @@ public static class NtfsCompression
             if (!IsWithinRoot(path, root))
             {
                 if (warnings.Count < 50) warnings.Add($"{path}: compression target is outside {root}.");
+                continue;
+            }
+            if (excludeSystemVolumeInformation && PathRules.IsSystemVolumeInformationPath(path))
+            {
+                if (warnings.Count < 50) warnings.Add($"{path}: skipped because System Volume Information is excluded by snapshot settings.");
                 continue;
             }
             if (File.Exists(path))
@@ -240,9 +246,10 @@ public static class NtfsCompression
                     if (warnings.Count < 50) warnings.Add($"{path}: reparse-point directories are not traversed for compression.");
                     continue;
                 }
-                foreach (string file in EnumerateFiles(path, warnings))
+                foreach (string file in EnumerateFiles(path, excludeSystemVolumeInformation, warnings))
                 {
                     token.ThrowIfCancellationRequested(); checkpoint();
+                    if (excludeSystemVolumeInformation && PathRules.IsSystemVolumeInformationPath(file)) continue;
                     if (ModeFor(file) is { } mode && yielded.Add(file)) yield return (file, mode);
                 }
                 continue;
@@ -266,7 +273,7 @@ public static class NtfsCompression
         }
     }
 
-    private static IEnumerable<string> EnumerateFiles(string root, List<string> warnings)
+    private static IEnumerable<string> EnumerateFiles(string root, bool excludeSystemVolumeInformation, List<string> warnings)
     {
         var pending = new Stack<IEnumerator<FileSystemInfo>>();
         if (!Open(new DirectoryInfo(root))) yield break;
@@ -295,7 +302,9 @@ public static class NtfsCompression
                 }
                 if (entry is DirectoryInfo directory)
                 {
-                    if ((attributes & FileAttributes.ReparsePoint) == 0) _ = Open(directory);
+                    if ((attributes & FileAttributes.ReparsePoint) == 0 &&
+                        !(excludeSystemVolumeInformation && PathRules.IsSystemVolumeInformationPath(directory.FullName)))
+                        _ = Open(directory);
                     continue;
                 }
                 yield return entry.FullName;

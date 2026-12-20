@@ -115,6 +115,24 @@ public sealed class JobExecutor
             FileSystemCapabilities.Validate(volume.Info.FileSystem, request.Operation);
             bool external = FileSystemCapabilities.IsWindowsMaintenance(request.Operation);
             string? maintenanceFlag = external ? WindowsMaintenance.Validate(request, volume.Info) : null;
+            if (volume.Info.Snapshots is { HasSnapshots: true } detectedSnapshots)
+            {
+                AddWarnings([SnapshotPolicy.FormatWarning(volume.Info.Root, detectedSnapshots)]);
+                string? snapshotBlock = SnapshotPolicy.CheckExecutionPolicy(request, volume.Info);
+                if (snapshotBlock != null)
+                {
+                    if (!request.Preview) throw new InvalidOperationException(snapshotBlock);
+                    AddWarnings(["Preview notice: " + snapshotBlock]);
+                }
+                else if (SnapshotPolicy.IsProtectionActive(request, volume.Info))
+                {
+                    AddWarnings([SnapshotPolicy.FormatProtectionActiveWarning(request, volume.Info)]);
+                }
+            }
+            else if (volume.Info.Snapshots is { State: SnapshotDetectionState.Unknown } unknownSnapshots)
+            {
+                AddWarnings([SnapshotPolicy.FormatWarning(volume.Info.Root, unknownSnapshots)]);
+            }
             if (!request.Preview && request.Operation != Operation.Analyze && volume.FileSystem.SupportsDirtyCheck && volume.IsDirty())
                 throw new IOException($"The {volume.Info.FileSystem} volume is dirty. Resolve filesystem errors before optimization.");
             if (!request.Preview && request.Operation is not (Operation.Analyze or Operation.ReTrim or Operation.SlabConsolidate or Operation.Automatic or Operation.ZeroFreeSpace)
@@ -241,7 +259,7 @@ public sealed class JobExecutor
             var defragger = resolveDefragger(volume.FileSystem);
             if (!defragger.Supports(volume.FileSystem, request.Operation))
                 throw new NotSupportedException($"{request.Operation} is not supported by the {volume.Info.FileSystem} defragger.");
-            var rules = new PathRules(request.SelectedPaths, request.Exclusions);
+            var rules = PathRules.ForJob(request);
             var defragContext = new DefragContext(
                 volume,
                 request,
@@ -421,7 +439,8 @@ public sealed class JobExecutor
                 compressionInventory.TotalFiles, compressionInventory.TotalSize, compressionInventory.BytesSaved,
                 compressionProgress.FilesProcessed, compressionProgress.FilesWaiting, compressionProgress.BytesTotal,
                 compressionProgress.BytesProcessed, compressionProgress.BytesWaiting, compressionProgress.Status,
-                compressionProgress.Path, totalProgress, compressionObservedAt, deduplicationStats, completedMoves));
+                compressionProgress.Path, totalProgress, compressionObservedAt, deduplicationStats, completedMoves,
+                volumeInfo?.Snapshots));
             lastPublish = clock.ElapsedMilliseconds;
         }
         void UpdateConditionMetrics()

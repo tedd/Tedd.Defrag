@@ -66,6 +66,9 @@ public partial class MainPage
             CleanupBeforeDefragSwitch.IsToggled = _cleanupSettings.RunBeforeDefrag;
             CleanupHiddenSwitch.IsToggled = _cleanupSettings.IncludeHiddenSystemReadOnly;
             CleanupEmptyFoldersSwitch.IsToggled = _cleanupSettings.RemoveEmptyFolders;
+            bool hasAdvanced = _cleanupSettings.IncludeHiddenSystemReadOnly || _cleanupSettings.RemoveEmptyFolders;
+            CleanupOptionsPanel.IsVisible = hasAdvanced;
+            CleanupOptionsToggle.Text = hasAdvanced ? "Hide options" : "More options";
         }
         catch (Exception exception) { System.Diagnostics.Debug.WriteLine($"Unable to restore cleanup settings: {exception}"); }
         finally { _restoringCleanup = false; }
@@ -83,6 +86,12 @@ public partial class MainPage
         if (_restoringCleanup) return;
         _cleanupSettings = _cleanupSettings with { RunBeforeDefrag = e.Value };
         SaveCleanupSettings();
+    }
+
+    private void OnToggleCleanupOptions(object? sender, EventArgs e)
+    {
+        CleanupOptionsPanel.IsVisible = !CleanupOptionsPanel.IsVisible;
+        CleanupOptionsToggle.Text = CleanupOptionsPanel.IsVisible ? "Hide options" : "More options";
     }
 
     private void OnCleanupOptionToggled(object? sender, ToggledEventArgs e)
@@ -250,20 +259,30 @@ public partial class MainPage
     private async Task RunCleanupBeforeDefrag(CleanupPlan? plan)
     {
         if (plan == null || plan.Targets.Count == 0) return;
-        var cancellation = BeginCleanupWork("Cleaning up before defrag…");
-        FooterStatus.Text = "●  Cleaning up before defrag…";
+        var cancellation = BeginCleanupWork("Cleaning up before optimization…");
+        ActivitySpinner.IsVisible = ActivitySpinner.IsRunning = true;
+        JobTitle.Text = "Cleaning temporary files";
+        JobMessage.Text = "Removing selected items before optimization…";
+        ProgressText.Text = "CLEANING";
+        SetModeBadge("CLEANING", "NoticeSurface", "NoticeLine", "Accent");
+        FooterStatus.Text = "●  Cleaning temporary files…";
         try
         {
-            var report = await ExecuteCleanupPlan(plan, cancellation.Token, text => FooterStatus.Text = "●  " + text);
+            var report = await ExecuteCleanupPlan(plan, cancellation.Token, text =>
+            {
+                JobMessage.Text = text;
+                FooterStatus.Text = "●  " + text;
+            });
             string summary = DescribeCleanupReport(report);
-            FooterStatus.Text = "Clean up · " + summary;
+            FooterStatus.Text = "●  Clean up · " + summary;
             CleanupStatus.Text = summary;
+            JobMessage.Text = summary;
             _cleanupTargets = null; // Estimates are stale now; the next page visit scans again.
         }
         catch (Exception exception)
         {
             CleanupLog.Write($"Cleanup before defrag failed: {exception}");
-            FooterStatus.Text = $"Clean up failed, the job continues: {exception.Message}";
+            FooterStatus.Text = $"●  Clean up failed; optimization continues";
         }
         finally { EndCleanupWork(); }
     }

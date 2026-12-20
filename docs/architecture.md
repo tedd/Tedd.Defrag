@@ -59,6 +59,18 @@ Defragmentation first preserves the largest feasible anchor whose remaining exte
 
 A batch contains at most 1,024 moves per configured queue slot, each at most 16 MiB. Destinations are free before the batch starts; vacated sources become available to subsequent batches. Direct moves to final positions precede scratch moves. Dependency cycles use a bounded scratch range selected from the cycle's smallest overlap. Correct extents require no writes. Targets remain fixed after a file failure or allocation refresh, and the final scan verifies them without restarting placement. These heuristics reduce writes without a global optimality guarantee. Execution stops when placements are satisfied, constrained, or interrupted by a budget or cancellation. Preview describes the first batch only. No exclusion-constrained move is handed to the OS optimizer.
 
+## Drive snapshots (VSS)
+
+Elevated workers detect Volume Shadow Copies through `Win32_ShadowCopy` and `Win32_ShadowStorage` (reporting snapshot count and diff-area usage), falling back to a read-only `IOCTL_VOLSNAP_QUERY_NAMES_OF_SNAPSHOTS` query when WMI is unavailable. Non-elevated discovery reports snapshot status as unknown rather than assuming zero snapshots; the elevated worker verifies and publishes the observed status in `JobSnapshot.Snapshots`.
+
+Jobs carry a `SnapshotPolicy` (configurable in Desktop Settings and CLI):
+
+- **`Protect` (default):** Allows read-only analysis/previews, targeted defragmentation (`MinimumWrite`, `FilesOnly`, `OptimizeMft`, `DirectoryIndexes`), and Windows-managed maintenance (`Automatic`, `WindowsDefrag`, `ReTrim`, `SlabConsolidate`) while active snapshots are present. High-write operations (`Pack`, `PackAndDefrag`, ordering policies, `PrepareShrink`, `ZeroFreeSpace`, NTFS compression rewrites, and ReFS deduplication) are blocked to prevent VolSnap copy-on-write diff-area growth and shadow-copy eviction. During targeted defragmentation, extents at or above the configured threshold (default 64 MiB) are preserved in place (including as anchors) and destination cluster runs are aligned to VolSnap's 16 KiB copy-on-write block boundary when cluster size is below 16 KiB.
+- **`Block`:** Refuses all disk-modifying jobs on volumes with active shadow copies while keeping analysis and previews available.
+- **`Allow`:** Permits all operations on snapshot-bearing volumes with warnings only.
+
+`ExcludeSystemVolumeInformation` (enabled by default) keeps `<Drive>:\System Volume Information` out of custom relocation, NTFS compression, and ReFS deduplication without preventing Windows-managed maintenance.
+
 ## Execution and recovery
 
 For each custom move:

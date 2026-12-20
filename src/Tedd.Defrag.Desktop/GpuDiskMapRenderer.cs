@@ -32,6 +32,7 @@ public sealed class GpuDiskMapRenderer : IDisposable
     public long StartCluster { get; private set; }
     public long ClusterCount { get; private set; }
     public long TotalClusters { get; private set; }
+    public int BytesPerCluster { get; set; }
     public bool IsSampled { get; private set; }
     public MapAnimationState Animation { get; } = new();
 
@@ -775,7 +776,9 @@ public sealed class GpuDiskMapRenderer : IDisposable
         if (range.Length == 0) return;
 
         float alpha = Math.Clamp(Animation.HoverAlpha, 0f, 1f);
-        const float hudW = 248f;
+        string header = UiTextFormatter.FormatHoverHeader(range.Start, range.Length, TotalClusters, BytesPerCluster);
+        string summary = UiTextFormatter.FormatHoverSummary(cell);
+        float hudW = Math.Clamp(MathF.Max(header.Length * 7.2f, summary.Length * 6.4f) + 28f, 224f, 340f);
         const float hudH = 66f;
         const float offset = 16f;
 
@@ -804,13 +807,9 @@ public sealed class GpuDiskMapRenderer : IDisposable
         ds.FillRoundedRectangle(x, y, hudW, hudH, 8f, 8f, bg);
         ds.DrawRoundedRectangle(x, y, hudW, hudH, 8f, 8f, border, 1f);
 
-        string header = $"LCN {range.Start:N0} – {range.End - 1:N0}";
         ds.DrawText(header, x + 10f, y + 7f, titleCol, _hudTitleFormat);
 
         double n = Math.Max(1, cell.Clusters);
-        string summary = cell.Unknown > 0
-            ? $"{cell.Unknown:N0} clusters awaiting scan"
-            : $"Alloc {cell.Allocated / n:P0} · Frag {cell.Fragmented / n:P0} · Meta {cell.Metadata / n:P0}";
         ds.DrawText(summary, x + 10f, y + 25f, subCol, _hudBodyFormat);
 
         // Mini stacked composition bar

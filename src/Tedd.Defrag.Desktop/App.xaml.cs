@@ -94,7 +94,7 @@ public partial class App : Application
     {
         var page = new MainPage();
         var window = new Window(page)
-        { Title = "Tedd Defrag · Advanced Defrag, Open Source, Free", Width = 1440, Height = 960, MinimumWidth = 1160, MinimumHeight = 760 };
+        { Title = "Tedd Defrag", Width = 1440, Height = 960, MinimumWidth = 1160, MinimumHeight = 760 };
         window.HandlerChanged += (_, _) => page.AttachWindow(window.Handler?.PlatformView as Microsoft.UI.Xaml.Window);
         window.Destroying += (_, _) => page.Shutdown();
         return window;

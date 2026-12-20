@@ -1,158 +1,427 @@
 <?xml version="1.0" encoding="utf-8" ?>
-<ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui" xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml" xmlns:local="clr-namespace:Tedd.Defrag.Desktop" xmlns:tedd="clr-namespace:Tedd.Maui;assembly=Tedd.WriteableBitmap.Maui" x:Class="Tedd.Defrag.Desktop.MainPage" BackgroundColor="{DynamicResource Canvas}">
+<ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui" xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml" xmlns:local="clr-namespace:Tedd.Defrag.Desktop" x:Class="Tedd.Defrag.Desktop.MainPage" BackgroundColor="{DynamicResource Canvas}">
   <Grid x:Name="RootGrid">
-    <Grid x:Name="Workspace" ColumnDefinitions="204,*,306" RowDefinitions="*,42" ColumnSpacing="22" Padding="0,0,22,0">
-      <Border Grid.RowSpan="2" Stroke="{DynamicResource SidebarLine}" Background="{DynamicResource Sidebar}" Padding="20,28,16,18" StrokeShape="Rectangle">
-        <Grid RowDefinitions="Auto,Auto,Auto,*,Auto" RowSpacing="28">
-          <VerticalStackLayout Spacing="5"><Label Text="▦  TEDD" FontSize="10" CharacterSpacing="1" TextColor="{DynamicResource SidebarText}" /><Label Text="DEFRAG" FontSize="27" FontAttributes="Bold" CharacterSpacing="3" TextColor="{DynamicResource Accent}" /></VerticalStackLayout>
-          <VerticalStackLayout Grid.Row="1" Spacing="7"><Button x:Name="OverviewButton" Text="◉   Overview" Clicked="OnOverview" BackgroundColor="{DynamicResource NavSelected}" TextColor="{DynamicResource Accent}" /><Button Text="≡   Activity &amp; history" Clicked="OnHistory" BackgroundColor="Transparent" /><Button x:Name="CleanupButton" Text="⌫   Clean up" Clicked="OnCleanup" BackgroundColor="Transparent" /><Button x:Name="SettingsButton" Text="⚙   Settings" Clicked="OnSettings" BackgroundColor="Transparent" /></VerticalStackLayout>
-          <VerticalStackLayout Grid.Row="2" Spacing="12"><Label Text="YOUR VOLUMES" Style="{StaticResource Caption}" /><VerticalStackLayout x:Name="VolumesPanel" Spacing="8" /><Button Text="↻  Refresh volumes" Clicked="OnRefreshVolumes" BackgroundColor="Transparent" TextColor="{DynamicResource SubtleText}" FontSize="11" /></VerticalStackLayout>
-          <Border Grid.Row="4" Stroke="{DynamicResource NoticeLine}" Background="{DynamicResource NoticeSurface}" StrokeShape="RoundRectangle 10" Padding="12"><VerticalStackLayout Spacing="6"><Label Text="Administrator mode" FontFamily="OpenSansSemibold" TextColor="{DynamicResource Accent}" /><Label Text="Volume analysis and maintenance require administrator access." FontSize="11" TextColor="{DynamicResource NoticeText}" LineHeight="1.3" /></VerticalStackLayout></Border>
+    <Grid x:Name="Workspace" ColumnDefinitions="204,*,312" RowDefinitions="*,36" ColumnSpacing="20" Padding="0,0,20,0">
+      <Border Grid.RowSpan="2" Stroke="{DynamicResource SidebarLine}" Background="{DynamicResource Sidebar}" Padding="18,24,14,16" StrokeShape="Rectangle">
+        <Grid RowDefinitions="Auto,Auto,Auto,*,Auto" RowSpacing="24">
+          <VerticalStackLayout Spacing="4">
+            <Label Text="▦  TEDD" FontSize="10" CharacterSpacing="1" TextColor="{DynamicResource SidebarText}" />
+            <Label Text="DEFRAG" FontSize="26" FontAttributes="Bold" CharacterSpacing="3" TextColor="{DynamicResource Accent}" />
+          </VerticalStackLayout>
+          <VerticalStackLayout Grid.Row="1" Spacing="6">
+            <Button x:Name="OverviewButton" Text="◉   Overview" Clicked="OnOverview" BackgroundColor="{DynamicResource NavSelected}" TextColor="{DynamicResource Accent}" />
+            <Button Text="≡   Activity &amp; history" Clicked="OnHistory" BackgroundColor="Transparent" />
+            <Button x:Name="CleanupButton" Text="⌫   Clean up" Clicked="OnCleanup" BackgroundColor="Transparent" />
+            <Button x:Name="SettingsButton" Text="⚙   Settings" Clicked="OnSettings" BackgroundColor="Transparent" />
+          </VerticalStackLayout>
+          <VerticalStackLayout Grid.Row="2" Spacing="10">
+            <Label Text="VOLUMES" Style="{StaticResource Caption}" />
+            <VerticalStackLayout x:Name="VolumesPanel" Spacing="7" />
+            <Button Text="↻  Refresh volumes" Clicked="OnRefreshVolumes" BackgroundColor="Transparent" TextColor="{DynamicResource SubtleText}" FontSize="11" Padding="10,6" MinimumHeightRequest="30" />
+          </VerticalStackLayout>
+          <Border Grid.Row="4" Stroke="{DynamicResource NoticeLine}" Background="{DynamicResource NoticeSurface}" StrokeShape="RoundRectangle 10" Padding="10,9">
+            <VerticalStackLayout Spacing="3">
+              <Label Text="Administrator mode" FontSize="11" FontFamily="OpenSansSemibold" TextColor="{DynamicResource Accent}" />
+              <Label Text="Required for volume analysis and maintenance." FontSize="10" TextColor="{DynamicResource NoticeText}" LineHeight="1.25" />
+            </VerticalStackLayout>
+          </Border>
         </Grid>
       </Border>
 
-      <ScrollView x:Name="OverviewContent" Grid.Column="1" Margin="0,28,0,18">
-        <VerticalStackLayout Spacing="20">
-          <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" RowSpacing="7"><Label Text="STORAGE INTELLIGENCE" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" /><Label Grid.Row="1" Text="Advanced Defrag, Open Source, Free" FontSize="30" FontAttributes="Bold" /><Border Grid.Column="1" Grid.RowSpan="2" Background="{DynamicResource BadgeSurface}" Stroke="{DynamicResource BadgeLine}" StrokeShape="RoundRectangle 8" Padding="12,8" VerticalOptions="Center"><Label x:Name="ModeBadge" Text="SELECT VOLUME" FontSize="10" CharacterSpacing="1" TextColor="{DynamicResource BadgeText}" /></Border></Grid>
-          <Grid ColumnDefinitions="*,*,*" ColumnSpacing="12">
-            <Border Style="{StaticResource Card}"><VerticalStackLayout Spacing="8"><Label Text="FREE SPACE" Style="{StaticResource Caption}" /><Label x:Name="FreeMetric" Text="—" FontSize="27" /><Label x:Name="CapacityDetail" Text="Select a volume" FontSize="11" TextColor="{DynamicResource Muted}" /></VerticalStackLayout></Border>
-            <Border Grid.Column="1" Style="{StaticResource Card}"><VerticalStackLayout Spacing="8"><Label Text="FRAGMENTED STREAMS" Style="{StaticResource Caption}" /><Label x:Name="FragmentMetric" Text="—" FontSize="27" TextColor="{DynamicResource Fragmented}" /><Label x:Name="StreamDetail" Text="Awaiting analysis" FontSize="11" TextColor="{DynamicResource Muted}" /></VerticalStackLayout></Border>
-            <Border Grid.Column="2" Style="{StaticResource Card}"><VerticalStackLayout Spacing="8"><Label Text="RELOCATED" Style="{StaticResource Caption}" /><Label x:Name="MovedMetric" Text="0 B" FontSize="27" TextColor="{DynamicResource Accent}" /><Label x:Name="BudgetDetail" Text="No relocation limit" FontSize="11" TextColor="{DynamicResource Muted}" /></VerticalStackLayout></Border>
-          </Grid>
-          <Border Style="{StaticResource Card}" Padding="20"><VerticalStackLayout Spacing="14">
-            <Grid ColumnDefinitions="*,Auto"><VerticalStackLayout Spacing="5"><Label x:Name="VolumeTitle" Text="Volume allocation map" FontSize="17" FontFamily="OpenSansSemibold" /><Label x:Name="MapSubtitle" Text="A live view of logical allocation" FontSize="11" TextColor="{DynamicResource Muted}" /></VerticalStackLayout><HorizontalStackLayout Grid.Column="1" Spacing="5" VerticalOptions="Center"><Border Stroke="{DynamicResource Line}" Background="{DynamicResource Field}" StrokeShape="RoundRectangle 8" Padding="2"><HorizontalStackLayout Spacing="2"><Button x:Name="ModeLinearButton" Text="Grid" Clicked="OnMapModeLinear" Padding="9,5" FontSize="11" /><Button x:Name="ModeHilbertButton" Text="Hilbert" Clicked="OnMapModeHilbert" Padding="9,5" FontSize="11" /><Button x:Name="ModeRadialButton" Text="Platter" Clicked="OnMapModeRadial" Padding="9,5" FontSize="11" /></HorizontalStackLayout></Border><Button x:Name="RegionSelectButton" Text="Select region" Clicked="OnSelectRegion" Padding="10,6" IsEnabled="False" /><Button x:Name="LocateFileButton" Text="Locate file" Clicked="OnLocateFile" Padding="10,6" /><Button x:Name="ZoomOutButton" Text="−" Clicked="OnZoomOut" Padding="12,6" IsEnabled="False" /><Button x:Name="ZoomInButton" Text="+" Clicked="OnZoomIn" Padding="12,6" IsEnabled="False" /><Button x:Name="ResetMapButton" Text="Reset" Clicked="OnResetZoom" Padding="10,6" IsEnabled="False" /></HorizontalStackLayout></Grid>
-            <ProgressBar x:Name="MapScanProgress" Progress="0" ProgressColor="{DynamicResource Accent}" BackgroundColor="{DynamicResource Track}" HeightRequest="3" IsVisible="False" />
-            <Grid HeightRequest="320"><local:GpuCanvasView x:Name="DiskMap" /><Label x:Name="MapEmptyMessage" InputTransparent="True" Text="Select a volume to begin." HorizontalTextAlignment="Center" VerticalTextAlignment="Center" TextColor="SlateGray" FontSize="13" /></Grid>
-            <VerticalStackLayout Spacing="5"><Grid ColumnDefinitions="*,Auto"><Label x:Name="MapNavigationHint" Text="ZOOM IN OR SELECT A REGION TO PAN · CTRL+SCROLL TO ZOOM" FontSize="9" TextColor="{DynamicResource SubtleText}" CharacterSpacing="1" /><Label x:Name="MapRange" Grid.Column="1" Text="FULL VOLUME" FontSize="9" TextColor="{DynamicResource SubtleText}" CharacterSpacing="1" /></Grid><Grid HeightRequest="44"><local:GpuCanvasView x:Name="MapOverview" /></Grid></VerticalStackLayout>
-            <FlexLayout Wrap="Wrap" Direction="Row" AlignItems="Center">
-              <HorizontalStackLayout Spacing="5" Margin="0,0,14,6"><Border WidthRequest="12" HeightRequest="12" Padding="0" Background="{DynamicResource FreeSpace}" Stroke="{DynamicResource Muted}" StrokeThickness="1" /><Label Text="Free" FontSize="11" /></HorizontalStackLayout>
-              <HorizontalStackLayout Spacing="5" Margin="0,0,14,6"><Border WidthRequest="12" HeightRequest="12" Padding="0" Background="{DynamicResource Allocated}" Stroke="{DynamicResource Muted}" StrokeThickness="1" /><Label Text="Files" FontSize="11" /></HorizontalStackLayout>
-              <HorizontalStackLayout Spacing="5" Margin="0,0,14,6"><Border WidthRequest="12" HeightRequest="12" Padding="0" Background="{DynamicResource Excluded}" Stroke="{DynamicResource Muted}" StrokeThickness="1" /><Label Text="Immovable / excluded" FontSize="11" /></HorizontalStackLayout>
-              <HorizontalStackLayout Spacing="5" Margin="0,0,14,6"><Border WidthRequest="12" HeightRequest="12" Padding="0" Background="{DynamicResource Metadata}" Stroke="{DynamicResource Muted}" StrokeThickness="1" /><Label Text="Metadata / directories" FontSize="11" /></HorizontalStackLayout>
-              <HorizontalStackLayout Spacing="5" Margin="0,0,14,6"><Border WidthRequest="12" HeightRequest="12" Padding="0" Background="{DynamicResource Activity}" Stroke="{DynamicResource Muted}" StrokeThickness="1" /><Label Text="Moving" FontSize="11" /></HorizontalStackLayout>
-              <HorizontalStackLayout Spacing="5" Margin="0,0,14,6"><Border WidthRequest="12" HeightRequest="12" Padding="0" Background="{DynamicResource Verified}" Stroke="{DynamicResource Muted}" StrokeThickness="1" /><Label Text="Move verified" FontSize="11" /></HorizontalStackLayout>
-              <HorizontalStackLayout Spacing="5" Margin="0,0,14,6"><Border WidthRequest="12" HeightRequest="12" Padding="0" Background="Transparent" Stroke="{DynamicResource Highlight}" StrokeThickness="2" /><Label Text="Selection outline" FontSize="11" /></HorizontalStackLayout>
-              <HorizontalStackLayout Spacing="5" Margin="0,0,0,6"><Border WidthRequest="42" HeightRequest="12" Padding="0" Stroke="{DynamicResource Muted}" StrokeThickness="1"><Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="{DynamicResource FragmentedLow}" Offset="0" /><GradientStop Color="{DynamicResource Fragmented}" Offset="1" /></LinearGradientBrush></Border.Background></Border><Label Text="Fragmented density: low to high" FontSize="11" /></HorizontalStackLayout>
-            </FlexLayout>
-            <Label Text="Red intensity shows the share of each cell occupied by fragmented files. Movement and verified moves override file colors; metadata and immovable files take precedence in mixed cells." FontSize="10" TextColor="{DynamicResource Muted}" />
-            <Label x:Name="CellDetail" Text="Hover to inspect a cluster range. Click for files; drag to pan." FontSize="11" TextColor="{DynamicResource SubtleText}" LineBreakMode="MiddleTruncation" MaxLines="1" />
-            <Label x:Name="HighlightedFile" IsVisible="False" FontSize="11" TextColor="{DynamicResource HighlightText}" LineBreakMode="MiddleTruncation" MaxLines="1" />
-          </VerticalStackLayout></Border>
-          <Border Style="{StaticResource Card}" Padding="18,16"><VerticalStackLayout Spacing="12">
-            <Grid ColumnDefinitions="*,Auto"><Label x:Name="JobTitle" Text="Ready when you are" FontSize="15" FontFamily="OpenSansSemibold" /><Label x:Name="ProgressText" Grid.Column="1" Text="READY" FontSize="10" TextColor="{DynamicResource Accent}" CharacterSpacing="1" /></Grid>
-            <ProgressBar x:Name="JobProgress" Progress="0" ProgressColor="{DynamicResource Accent}" BackgroundColor="{DynamicResource Track}" HeightRequest="5" />
-            <VerticalStackLayout x:Name="PhaseProgressPanel" IsVisible="False" Spacing="4">
-              <Label x:Name="PhaseProgressText" FontSize="10" TextColor="{DynamicResource Muted}" HorizontalTextAlignment="End" />
-              <ProgressBar x:Name="PhaseProgress" Progress="0" ProgressColor="{DynamicResource Accent}" BackgroundColor="{DynamicResource Track}" HeightRequest="3" />
+      <ScrollView x:Name="OverviewContent" Grid.Column="1" Margin="0,20,0,12">
+        <VerticalStackLayout Spacing="14">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+            <VerticalStackLayout Spacing="3">
+              <Label x:Name="VolumeTitle" Text="Select a volume" FontSize="24" FontAttributes="Bold" LineBreakMode="TailTruncation" MaxLines="1" />
+              <Label x:Name="VolumeSubtitle" Text="Choose a drive on the left to begin." FontSize="11" TextColor="{DynamicResource Muted}" LineBreakMode="TailTruncation" MaxLines="1" />
             </VerticalStackLayout>
-            <Label x:Name="JobMessage" Text="Analyze a volume before making changes." FontSize="12" TextColor="{DynamicResource Muted}" MaxLines="3" LineBreakMode="TailTruncation" />
-            <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8"><Label x:Name="ObservationText" Text="No disk operations running" FontSize="10" TextColor="{DynamicResource SubtleText}" VerticalOptions="Center" /><Button Grid.Column="1" Text="Performance details" Clicked="OnPerformanceDetails" Padding="14,7" /><Button x:Name="PauseButton" Grid.Column="2" Text="Pause" Clicked="OnPause" IsVisible="False" IsEnabled="False" Padding="14,7" /><Button x:Name="CancelButton" Grid.Column="3" Text="Cancel" Clicked="OnCancel" IsVisible="False" IsEnabled="False" Padding="14,7" BackgroundColor="{DynamicResource DangerSurface}" TextColor="{DynamicResource DangerText}" /></Grid>
-          </VerticalStackLayout></Border>
-          <Grid ColumnDefinitions="*,Auto"><Label Text="Files worth a closer look" FontSize="17" FontFamily="OpenSansSemibold" /><Button Grid.Column="1" Text="Export report ↗" Clicked="OnExport" BackgroundColor="Transparent" TextColor="{DynamicResource Accent}" Padding="8,0" /></Grid>
-          <Border Style="{StaticResource Card}" Padding="0"><VerticalStackLayout>
-            <Grid ColumnDefinitions="*,80,90" Padding="16,12" BackgroundColor="{DynamicResource HeaderSurface}"><Label Text="FILE / STREAM" Style="{StaticResource Caption}" /><Label Grid.Column="1" Text="EXTENTS" Style="{StaticResource Caption}" /><Label Grid.Column="2" Text="SIZE" Style="{StaticResource Caption}" HorizontalOptions="End" /></Grid>
-            <CollectionView x:Name="FileList" HeightRequest="220" SelectionMode="Single" SelectionChanged="OnFileSelected"><CollectionView.ItemTemplate><DataTemplate><Grid ColumnDefinitions="*,65,95" Padding="16,11" RowDefinitions="Auto,Auto" RowSpacing="3"><Label Text="{Binding Path}" FontSize="11" LineBreakMode="MiddleTruncation" MaxLines="1" /><Label Grid.Row="1" Text="{Binding Status}" FontSize="9" TextColor="{DynamicResource SubtleText}" /><Label Grid.Column="1" Text="{Binding Extents}" TextColor="{DynamicResource Fragmented}" HorizontalOptions="Center" /><Label Grid.Column="2" Text="{Binding BytesLabel}" FontSize="11" HorizontalOptions="End" /></Grid></DataTemplate></CollectionView.ItemTemplate><CollectionView.EmptyView><Label Text="Analyzed fragmented streams will appear here." Padding="20" TextColor="{DynamicResource Muted}" /></CollectionView.EmptyView></CollectionView>
-          </VerticalStackLayout></Border>
-          <Grid ColumnDefinitions="*,Auto"><Label Text="Compressed files" FontSize="17" FontFamily="OpenSansSemibold" /><Label x:Name="CompressionInventorySummary" Grid.Column="1" Text="Analyze an NTFS volume to inspect compression." FontSize="10" TextColor="{DynamicResource Muted}" VerticalOptions="Center" /></Grid>
-          <Border Style="{StaticResource Card}" Padding="0"><VerticalStackLayout>
-            <Grid ColumnDefinitions="*,105,90,90,65" Padding="16,12" BackgroundColor="{DynamicResource HeaderSurface}"><Label Text="FILE" Style="{StaticResource Caption}" /><Label Grid.Column="1" Text="TYPE" Style="{StaticResource Caption}" /><Label Grid.Column="2" Text="SIZE" Style="{StaticResource Caption}" HorizontalOptions="End" /><Label Grid.Column="3" Text="SAVED" Style="{StaticResource Caption}" HorizontalOptions="End" /><Label Grid.Column="4" Text="SAVED %" Style="{StaticResource Caption}" HorizontalOptions="End" /></Grid>
-            <CollectionView x:Name="CompressedFileList" HeightRequest="240" SelectionMode="None"><CollectionView.ItemTemplate><DataTemplate><Grid ColumnDefinitions="*,105,90,90,65" Padding="16,11"><Label Text="{Binding Path}" FontSize="11" LineBreakMode="MiddleTruncation" MaxLines="1" /><Label Grid.Column="1" Text="{Binding Type}" FontSize="10" TextColor="{DynamicResource Muted}" /><Label Grid.Column="2" Text="{Binding SizeLabel}" FontSize="11" HorizontalOptions="End" /><Label Grid.Column="3" Text="{Binding SavedLabel}" FontSize="11" HorizontalOptions="End" /><Label Grid.Column="4" Text="{Binding PercentLabel}" FontSize="11" HorizontalOptions="End" /></Grid></DataTemplate></CollectionView.ItemTemplate><CollectionView.EmptyView><Label Text="No compressed files were found in the latest NTFS analysis." Padding="20" TextColor="{DynamicResource Muted}" /></CollectionView.EmptyView></CollectionView>
-          </VerticalStackLayout></Border>
-          <Label x:Name="WarningsText" FontSize="11" TextColor="{DynamicResource SubtleText}" LineHeight="1.3" />
+            <Border x:Name="ModeBadgeBorder" Grid.Column="1" Background="{DynamicResource BadgeSurface}" Stroke="{DynamicResource BadgeLine}" StrokeShape="RoundRectangle 8" Padding="12,6" VerticalOptions="Center">
+              <Label x:Name="ModeBadge" Text="READY" FontSize="10" FontFamily="OpenSansSemibold" CharacterSpacing="1" TextColor="{DynamicResource BadgeText}" />
+            </Border>
+          </Grid>
+
+          <Border x:Name="ActivityCard" Style="{StaticResource Card}" Padding="16,12">
+            <VerticalStackLayout Spacing="8">
+              <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                <ActivityIndicator x:Name="ActivitySpinner" IsVisible="False" IsRunning="False" Color="{DynamicResource Accent}" WidthRequest="16" HeightRequest="16" VerticalOptions="Center" />
+                <Label x:Name="JobTitle" Grid.Column="1" Text="Ready when you are" FontSize="15" FontFamily="OpenSansSemibold" VerticalOptions="Center" LineBreakMode="TailTruncation" MaxLines="1" />
+                <HorizontalStackLayout Grid.Column="2" Spacing="6" VerticalOptions="Center">
+                  <Label x:Name="ActivityElapsed" IsVisible="False" Text="00:00:00" FontSize="11" FontFamily="OpenSansSemibold" TextColor="{DynamicResource Muted}" VerticalOptions="Center" Margin="0,0,4,0" />
+                  <Label x:Name="ProgressText" Text="READY" FontSize="10" FontFamily="OpenSansSemibold" TextColor="{DynamicResource Accent}" CharacterSpacing="1" VerticalOptions="Center" Margin="0,0,2,0" />
+                  <Button x:Name="PauseButton" Text="Pause" Clicked="OnPause" IsVisible="False" IsEnabled="False" Padding="11,4" MinimumHeightRequest="30" FontSize="11" />
+                  <Button x:Name="CancelButton" Text="Cancel" Clicked="OnCancel" IsVisible="False" IsEnabled="False" Padding="11,4" MinimumHeightRequest="30" FontSize="11" BackgroundColor="{DynamicResource DangerSurface}" TextColor="{DynamicResource DangerText}" />
+                  <Button x:Name="ViewReportButton" Text="Report" Clicked="OnOpenLastReport" IsVisible="False" Padding="11,4" MinimumHeightRequest="30" FontSize="11" />
+                  <Button x:Name="DetailsButton" Text="Details" Clicked="OnPerformanceDetails" IsVisible="False" Padding="11,4" MinimumHeightRequest="30" FontSize="11" />
+                </HorizontalStackLayout>
+              </Grid>
+              <ProgressBar x:Name="JobProgress" Progress="0" ProgressColor="{DynamicResource Accent}" BackgroundColor="{DynamicResource Track}" HeightRequest="4" />
+              <VerticalStackLayout x:Name="PhaseProgressPanel" IsVisible="False" Spacing="3">
+                <Label x:Name="PhaseProgressText" FontSize="10" TextColor="{DynamicResource Muted}" HorizontalTextAlignment="End" />
+                <ProgressBar x:Name="PhaseProgress" Progress="0" ProgressColor="{DynamicResource Accent}" BackgroundColor="{DynamicResource Track}" HeightRequest="2" />
+              </VerticalStackLayout>
+              <Label x:Name="JobMessage" Text="Analyze a volume before making changes." FontSize="12" TextColor="{DynamicResource Muted}" MaxLines="2" LineBreakMode="TailTruncation" />
+            </VerticalStackLayout>
+          </Border>
+
+          <Grid ColumnDefinitions="*,*,*" ColumnSpacing="12">
+            <Border Style="{StaticResource Card}" Padding="14,11">
+              <VerticalStackLayout Spacing="4">
+                <Label Text="FREE SPACE" Style="{StaticResource Caption}" FontSize="10" />
+                <Label x:Name="FreeMetric" Text="—" FontSize="22" FontFamily="OpenSansSemibold" />
+                <Label x:Name="CapacityDetail" Text="Select a volume" FontSize="11" TextColor="{DynamicResource Muted}" LineBreakMode="TailTruncation" MaxLines="1" />
+              </VerticalStackLayout>
+            </Border>
+            <Border Grid.Column="1" Style="{StaticResource Card}" Padding="14,11">
+              <VerticalStackLayout Spacing="4">
+                <Label Text="FRAGMENTED" Style="{StaticResource Caption}" FontSize="10" />
+                <Label x:Name="FragmentMetric" Text="—" FontSize="22" FontFamily="OpenSansSemibold" TextColor="{DynamicResource Fragmented}" />
+                <Label x:Name="StreamDetail" Text="Awaiting analysis" FontSize="11" TextColor="{DynamicResource Muted}" LineBreakMode="TailTruncation" MaxLines="1" />
+              </VerticalStackLayout>
+            </Border>
+            <Border Grid.Column="2" Style="{StaticResource Card}" Padding="14,11">
+              <VerticalStackLayout Spacing="4">
+                <Label Text="DATA MOVED" Style="{StaticResource Caption}" FontSize="10" />
+                <Label x:Name="MovedMetric" Text="0 B" FontSize="22" FontFamily="OpenSansSemibold" TextColor="{DynamicResource Accent}" />
+                <Label x:Name="BudgetDetail" Text="No data moved yet" FontSize="11" TextColor="{DynamicResource Muted}" LineBreakMode="TailTruncation" MaxLines="1" />
+              </VerticalStackLayout>
+            </Border>
+          </Grid>
+
+          <Border Style="{StaticResource Card}" Padding="16,14">
+            <VerticalStackLayout Spacing="10">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <VerticalStackLayout Spacing="2" VerticalOptions="Center">
+                  <Label Text="Drive map" FontSize="15" FontFamily="OpenSansSemibold" />
+                  <Label x:Name="MapSubtitle" Text="Analyze to visualize drive layout" FontSize="11" TextColor="{DynamicResource Muted}" LineBreakMode="TailTruncation" MaxLines="1" />
+                </VerticalStackLayout>
+                <HorizontalStackLayout Grid.Column="1" Spacing="5" VerticalOptions="Center">
+                  <Border Stroke="{DynamicResource Line}" Background="{DynamicResource Field}" StrokeShape="RoundRectangle 8" Padding="2">
+                    <HorizontalStackLayout Spacing="2">
+                      <Button x:Name="ModeLinearButton" Text="Grid" Clicked="OnMapModeLinear" Padding="8,4" MinimumHeightRequest="28" FontSize="11" />
+                      <Button x:Name="ModeHilbertButton" Text="Hilbert" Clicked="OnMapModeHilbert" Padding="8,4" MinimumHeightRequest="28" FontSize="11" />
+                      <Button x:Name="ModeRadialButton" Text="Platter" Clicked="OnMapModeRadial" Padding="8,4" MinimumHeightRequest="28" FontSize="11" />
+                    </HorizontalStackLayout>
+                  </Border>
+                  <Button x:Name="RegionSelectButton" Text="Select" Clicked="OnSelectRegion" Padding="9,4" MinimumHeightRequest="30" FontSize="11" IsEnabled="False" />
+                  <Button x:Name="LocateFileButton" Text="Locate" Clicked="OnLocateFile" Padding="9,4" MinimumHeightRequest="30" FontSize="11" />
+                  <Button x:Name="ZoomOutButton" Text="−" Clicked="OnZoomOut" Padding="10,4" MinimumHeightRequest="30" MinimumWidthRequest="32" FontSize="12" IsEnabled="False" />
+                  <Button x:Name="ZoomInButton" Text="+" Clicked="OnZoomIn" Padding="10,4" MinimumHeightRequest="30" MinimumWidthRequest="32" FontSize="12" IsEnabled="False" />
+                  <Button x:Name="ResetMapButton" Text="Reset" Clicked="OnResetZoom" Padding="9,4" MinimumHeightRequest="30" FontSize="11" IsEnabled="False" />
+                </HorizontalStackLayout>
+              </Grid>
+              <ProgressBar x:Name="MapScanProgress" Progress="0" ProgressColor="{DynamicResource Accent}" BackgroundColor="{DynamicResource Track}" HeightRequest="3" IsVisible="False" />
+              <Grid HeightRequest="300">
+                <local:GpuCanvasView x:Name="DiskMap" />
+                <Label x:Name="MapEmptyMessage" InputTransparent="True" Text="Select a volume to begin." HorizontalTextAlignment="Center" VerticalTextAlignment="Center" TextColor="SlateGray" FontSize="13" />
+              </Grid>
+              <VerticalStackLayout Spacing="4">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                  <Label x:Name="MapNavigationHint" Text="Click any area for files · Ctrl+Scroll to zoom" FontSize="10" TextColor="{DynamicResource SubtleText}" />
+                  <Label x:Name="MapRange" Grid.Column="1" Text="Full volume" FontSize="10" TextColor="{DynamicResource SubtleText}" HorizontalTextAlignment="End" />
+                </Grid>
+                <Grid HeightRequest="34">
+                  <local:GpuCanvasView x:Name="MapOverview" />
+                </Grid>
+              </VerticalStackLayout>
+              <FlexLayout Wrap="Wrap" Direction="Row" AlignItems="Center">
+                <HorizontalStackLayout Spacing="5" Margin="0,0,14,4"><Border WidthRequest="10" HeightRequest="10" Padding="0" Background="{DynamicResource FreeSpace}" Stroke="{DynamicResource Muted}" StrokeThickness="1" /><Label Text="Free" FontSize="10" TextColor="{DynamicResource Muted}" /></HorizontalStackLayout>
+                <HorizontalStackLayout Spacing="5" Margin="0,0,14,4"><Border WidthRequest="10" HeightRequest="10" Padding="0" Background="{DynamicResource Allocated}" Stroke="{DynamicResource Muted}" StrokeThickness="1" /><Label Text="Files" FontSize="10" TextColor="{DynamicResource Muted}" /></HorizontalStackLayout>
+                <HorizontalStackLayout Spacing="5" Margin="0,0,14,4"><Border WidthRequest="10" HeightRequest="10" Padding="0" Background="{DynamicResource Excluded}" Stroke="{DynamicResource Muted}" StrokeThickness="1" /><Label Text="Immovable" FontSize="10" TextColor="{DynamicResource Muted}" /></HorizontalStackLayout>
+                <HorizontalStackLayout Spacing="5" Margin="0,0,14,4"><Border WidthRequest="10" HeightRequest="10" Padding="0" Background="{DynamicResource Metadata}" Stroke="{DynamicResource Muted}" StrokeThickness="1" /><Label Text="Metadata" FontSize="10" TextColor="{DynamicResource Muted}" /></HorizontalStackLayout>
+                <HorizontalStackLayout Spacing="5" Margin="0,0,14,4"><Border WidthRequest="10" HeightRequest="10" Padding="0" Background="{DynamicResource Activity}" Stroke="{DynamicResource Muted}" StrokeThickness="1" /><Label Text="Moving" FontSize="10" TextColor="{DynamicResource Muted}" /></HorizontalStackLayout>
+                <HorizontalStackLayout Spacing="5" Margin="0,0,14,4"><Border WidthRequest="10" HeightRequest="10" Padding="0" Background="{DynamicResource Verified}" Stroke="{DynamicResource Muted}" StrokeThickness="1" /><Label Text="Verified" FontSize="10" TextColor="{DynamicResource Muted}" /></HorizontalStackLayout>
+                <HorizontalStackLayout Spacing="5" Margin="0,0,0,4"><Border WidthRequest="32" HeightRequest="10" Padding="0" Stroke="{DynamicResource Muted}" StrokeThickness="1"><Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="{DynamicResource FragmentedLow}" Offset="0" /><GradientStop Color="{DynamicResource Fragmented}" Offset="1" /></LinearGradientBrush></Border.Background></Border><Label Text="Fragmented" FontSize="10" TextColor="{DynamicResource Muted}" /></HorizontalStackLayout>
+              </FlexLayout>
+              <Grid x:Name="HighlightedFileBar" IsVisible="False" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <Label x:Name="HighlightedFile" FontSize="11" TextColor="{DynamicResource HighlightText}" LineBreakMode="MiddleTruncation" MaxLines="1" VerticalOptions="Center" />
+                <Button Grid.Column="1" Text="Clear" Clicked="OnClearFileHighlight" Padding="9,3" MinimumHeightRequest="26" FontSize="10" />
+              </Grid>
+              <Label x:Name="MapNotice" IsVisible="False" FontSize="11" TextColor="{DynamicResource SubtleText}" LineBreakMode="MiddleTruncation" MaxLines="1" />
+            </VerticalStackLayout>
+          </Border>
+
+          <Border Style="{StaticResource Card}" Padding="0">
+            <VerticalStackLayout>
+              <Grid ColumnDefinitions="*,Auto,Auto" Padding="16,12" ColumnSpacing="8">
+                <VerticalStackLayout Spacing="2" VerticalOptions="Center">
+                  <Label Text="Fragmented files" FontSize="14" FontFamily="OpenSansSemibold" />
+                  <Label x:Name="FragmentedListSummary" Text="Available after analysis" FontSize="11" TextColor="{DynamicResource Muted}" />
+                </VerticalStackLayout>
+                <Button Grid.Column="1" Text="Export ↗" Clicked="OnExport" BackgroundColor="Transparent" TextColor="{DynamicResource Accent}" Padding="8,4" MinimumHeightRequest="30" FontSize="11" VerticalOptions="Center" />
+                <Button x:Name="FragmentedToggleButton" Grid.Column="2" Text="Show" Clicked="OnToggleFragmentedFiles" Padding="12,4" MinimumHeightRequest="30" FontSize="11" VerticalOptions="Center" />
+              </Grid>
+              <VerticalStackLayout x:Name="FragmentedFilesPanel" IsVisible="False">
+                <Grid ColumnDefinitions="*,90,90" Padding="16,10" BackgroundColor="{DynamicResource HeaderSurface}">
+                  <Label Text="FILE" Style="{StaticResource Caption}" FontSize="10" />
+                  <Label Grid.Column="1" Text="FRAGMENTS" Style="{StaticResource Caption}" FontSize="10" HorizontalOptions="End" />
+                  <Label Grid.Column="2" Text="SIZE" Style="{StaticResource Caption}" FontSize="10" HorizontalOptions="End" />
+                </Grid>
+                <CollectionView x:Name="FileList" HeightRequest="220" SelectionMode="Single" SelectionChanged="OnFileSelected">
+                  <CollectionView.ItemTemplate>
+                    <DataTemplate>
+                      <Grid ColumnDefinitions="*,90,90" Padding="16,10" RowDefinitions="Auto,Auto" RowSpacing="2">
+                        <Label Text="{Binding Path}" FontSize="11" LineBreakMode="MiddleTruncation" MaxLines="1" />
+                        <Label Grid.Row="1" Text="{Binding Status}" FontSize="9" TextColor="{DynamicResource SubtleText}" />
+                        <Label Grid.Column="1" Text="{Binding Extents}" TextColor="{DynamicResource Fragmented}" HorizontalOptions="End" VerticalOptions="Center" />
+                        <Label Grid.Column="2" Text="{Binding BytesLabel}" FontSize="11" HorizontalOptions="End" VerticalOptions="Center" />
+                      </Grid>
+                    </DataTemplate>
+                  </CollectionView.ItemTemplate>
+                  <CollectionView.EmptyView>
+                    <Label Text="No fragmented files to show." Padding="18" TextColor="{DynamicResource Muted}" />
+                  </CollectionView.EmptyView>
+                </CollectionView>
+              </VerticalStackLayout>
+            </VerticalStackLayout>
+          </Border>
+
+          <Border x:Name="CompressedSectionCard" Style="{StaticResource Card}" Padding="0">
+            <VerticalStackLayout>
+              <Grid ColumnDefinitions="*,Auto" Padding="16,12" ColumnSpacing="8">
+                <VerticalStackLayout Spacing="2" VerticalOptions="Center">
+                  <Label Text="Compressed files" FontSize="14" FontFamily="OpenSansSemibold" />
+                  <Label x:Name="CompressionInventorySummary" Text="Available after NTFS analysis" FontSize="11" TextColor="{DynamicResource Muted}" />
+                </VerticalStackLayout>
+                <Button x:Name="CompressedToggleButton" Grid.Column="1" Text="Show" Clicked="OnToggleCompressedFiles" Padding="12,4" MinimumHeightRequest="30" FontSize="11" VerticalOptions="Center" />
+              </Grid>
+              <VerticalStackLayout x:Name="CompressedFilesPanel" IsVisible="False">
+                <Grid ColumnDefinitions="*,100,85,85,60" Padding="16,10" BackgroundColor="{DynamicResource HeaderSurface}">
+                  <Label Text="FILE" Style="{StaticResource Caption}" FontSize="10" />
+                  <Label Grid.Column="1" Text="TYPE" Style="{StaticResource Caption}" FontSize="10" />
+                  <Label Grid.Column="2" Text="SIZE" Style="{StaticResource Caption}" FontSize="10" HorizontalOptions="End" />
+                  <Label Grid.Column="3" Text="SAVED" Style="{StaticResource Caption}" FontSize="10" HorizontalOptions="End" />
+                  <Label Grid.Column="4" Text="RATIO" Style="{StaticResource Caption}" FontSize="10" HorizontalOptions="End" />
+                </Grid>
+                <CollectionView x:Name="CompressedFileList" HeightRequest="220" SelectionMode="None">
+                  <CollectionView.ItemTemplate>
+                    <DataTemplate>
+                      <Grid ColumnDefinitions="*,100,85,85,60" Padding="16,10">
+                        <Label Text="{Binding Path}" FontSize="11" LineBreakMode="MiddleTruncation" MaxLines="1" />
+                        <Label Grid.Column="1" Text="{Binding Type}" FontSize="10" TextColor="{DynamicResource Muted}" />
+                        <Label Grid.Column="2" Text="{Binding SizeLabel}" FontSize="11" HorizontalOptions="End" />
+                        <Label Grid.Column="3" Text="{Binding SavedLabel}" FontSize="11" HorizontalOptions="End" />
+                        <Label Grid.Column="4" Text="{Binding PercentLabel}" FontSize="11" HorizontalOptions="End" />
+                      </Grid>
+                    </DataTemplate>
+                  </CollectionView.ItemTemplate>
+                  <CollectionView.EmptyView>
+                    <Label Text="No compressed files were found in the latest analysis." Padding="18" TextColor="{DynamicResource Muted}" />
+                  </CollectionView.EmptyView>
+                </CollectionView>
+              </VerticalStackLayout>
+            </VerticalStackLayout>
+          </Border>
+
+          <Border x:Name="WarningsCard" Style="{StaticResource Card}" Padding="16,12" IsVisible="False">
+            <VerticalStackLayout Spacing="8">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <Label x:Name="WarningsSummary" Text="Run notes" FontSize="13" FontFamily="OpenSansSemibold" TextColor="{DynamicResource SubtleText}" VerticalOptions="Center" />
+                <Button x:Name="WarningsToggleButton" Grid.Column="1" Text="Show" Clicked="OnToggleWarnings" Padding="12,4" MinimumHeightRequest="30" FontSize="11" />
+              </Grid>
+              <VerticalStackLayout x:Name="WarningsPanel" IsVisible="False">
+                <Label x:Name="WarningsText" FontSize="11" TextColor="{DynamicResource SubtleText}" LineHeight="1.35" />
+              </VerticalStackLayout>
+            </VerticalStackLayout>
+          </Border>
         </VerticalStackLayout>
       </ScrollView>
 
-      <ScrollView x:Name="ActionContent" Grid.Column="2" Margin="0,30,0,18"><VerticalStackLayout Spacing="18">
-        <Border Style="{StaticResource Card}" Stroke="{DynamicResource ActionLine}" Background="{DynamicResource ActionSurface}"><VerticalStackLayout Spacing="13">
-          <Label Text="YOUR NEXT MOVE" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" /><Label Text="Intentional optimization." FontSize="20" FontFamily="OpenSansSemibold" /><Label Text="Analyze first, then preview or run the selected method. Use Choose method to change it." FontSize="12" TextColor="{DynamicResource NoticeText}" LineHeight="1.3" />
-          <Border Stroke="{DynamicResource ActionLine}" Background="{DynamicResource ActionInner}" StrokeShape="RoundRectangle 10" Padding="12">
-            <Border.GestureRecognizers><TapGestureRecognizer Tapped="OnChooseMethod" /></Border.GestureRecognizers>
-            <Grid ColumnDefinitions="42,*" RowDefinitions="Auto,Auto" ColumnSpacing="10"><Label x:Name="SelectedMethodIcon" Text="↯" FontSize="25" TextColor="{DynamicResource Accent}" VerticalOptions="Center" Grid.RowSpan="2" /><Label x:Name="SelectedMethodName" Grid.Column="1" Text="Minimum-write defrag" FontFamily="OpenSansSemibold" /><Label x:Name="SelectedMethodDescription" Grid.Row="1" Grid.Column="1" Text="Consolidates only heavily fragmented files and preserves existing anchors where possible." FontSize="10" TextColor="{DynamicResource Muted}" LineHeight="1.25" /></Grid>
+      <ScrollView x:Name="ActionContent" Grid.Column="2" Margin="0,20,0,12">
+        <VerticalStackLayout Spacing="14">
+          <Border Style="{StaticResource Card}" Stroke="{DynamicResource ActionLine}" Background="{DynamicResource ActionSurface}" Padding="16">
+            <VerticalStackLayout Spacing="12">
+              <Label Text="OPTIMIZE" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
+              <Border Stroke="{DynamicResource ActionLine}" Background="{DynamicResource ActionInner}" StrokeShape="RoundRectangle 10" Padding="12">
+                <Border.GestureRecognizers><TapGestureRecognizer Tapped="OnChooseMethod" /></Border.GestureRecognizers>
+                <Grid ColumnDefinitions="34,*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="10">
+                  <Label x:Name="SelectedMethodIcon" Text="↯" FontSize="22" TextColor="{DynamicResource Accent}" VerticalOptions="Center" Grid.RowSpan="2" />
+                  <Label x:Name="SelectedMethodName" Grid.Column="1" Text="Minimum-write defrag" FontFamily="OpenSansSemibold" FontSize="13" />
+                  <Label x:Name="SelectedMethodDescription" Grid.Row="1" Grid.Column="1" Text="Consolidates heavily fragmented files with minimal writes." FontSize="10" TextColor="{DynamicResource Muted}" LineHeight="1.25" MaxLines="3" />
+                  <Label Grid.Column="2" Grid.RowSpan="2" Text="Change ›" FontSize="11" TextColor="{DynamicResource Accent}" VerticalOptions="Center" />
+                </Grid>
+              </Border>
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <VerticalStackLayout Spacing="2">
+                  <Label Text="SCOPE" FontSize="9" CharacterSpacing="1" TextColor="{DynamicResource Muted}" />
+                  <Label x:Name="EffectiveFileScope" Text="Entire volume" FontSize="12" TextColor="{DynamicResource NoticeText}" />
+                  <Label x:Name="ScopeSummary" Text="Default limits · 20+ fragments" FontSize="10" TextColor="{DynamicResource Muted}" LineHeight="1.25" />
+                </VerticalStackLayout>
+                <Button Grid.Column="1" Text="Settings" Clicked="OnSettings" BackgroundColor="Transparent" TextColor="{DynamicResource Accent}" Padding="6,2" MinimumHeightRequest="28" FontSize="11" VerticalOptions="Start" />
+              </Grid>
+              <Button x:Name="WholeVolumeButton" Text="Use entire volume" IsVisible="False" Clicked="OnUseEntireVolume" BackgroundColor="{DynamicResource ActionButton}" Padding="12,7" MinimumHeightRequest="34" />
+              <Label x:Name="SettingsInputError" IsVisible="False" FontSize="11" TextColor="{DynamicResource DangerText}" />
+              <Button x:Name="ReviewInputButton" Text="Review settings" IsVisible="False" Clicked="OnReviewInput" BackgroundColor="{DynamicResource ActionButton}" />
+              <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                <Button x:Name="AnalyzeButton" Text="Analyze" Clicked="OnAnalyze" IsEnabled="False" BackgroundColor="{DynamicResource ActionButton}" Padding="10,10" />
+                <Button x:Name="PreviewButton" Grid.Column="1" Text="Preview" Clicked="OnPreview" IsEnabled="False" BackgroundColor="{DynamicResource ActionButton}" Padding="10,10" />
+              </Grid>
+              <Button x:Name="OptimizeButton" Text="Start optimization  →" Clicked="OnOptimize" IsEnabled="False" BackgroundColor="{DynamicResource Accent}" TextColor="{DynamicResource PrimaryText}" />
+            </VerticalStackLayout>
           </Border>
-          <Label Text="FILES TO OPTIMIZE" Style="{StaticResource Caption}" /><Label x:Name="EffectiveFileScope" Text="Entire volume · exclusions and file-size limits apply." FontSize="12" TextColor="{DynamicResource NoticeText}" /><Button x:Name="WholeVolumeButton" Text="Use entire volume" IsVisible="False" Clicked="OnUseEntireVolume" BackgroundColor="{DynamicResource ActionButton}" /><Button Text="Choose method" Clicked="OnChooseMethod" BackgroundColor="{DynamicResource ActionButton}" /><Label x:Name="SettingsInputError" IsVisible="False" FontSize="11" TextColor="{DynamicResource DangerText}" /><Button x:Name="ReviewInputButton" Text="Review settings" IsVisible="False" Clicked="OnReviewInput" BackgroundColor="{DynamicResource ActionButton}" />
-          <Grid ColumnDefinitions="*,*" ColumnSpacing="8"><Button x:Name="AnalyzeButton" Text="Analyze" Clicked="OnAnalyze" IsEnabled="False" BackgroundColor="{DynamicResource ActionButton}" /><Button x:Name="PreviewButton" Grid.Column="1" Text="Preview selected method" Clicked="OnPreview" IsEnabled="False" BackgroundColor="{DynamicResource ActionButton}" /></Grid><Button x:Name="OptimizeButton" Text="Run selected method  →" Clicked="OnOptimize" IsEnabled="False" BackgroundColor="{DynamicResource Accent}" TextColor="{DynamicResource PrimaryText}" />
-        </VerticalStackLayout></Border>
-        <Border Style="{StaticResource Card}"><VerticalStackLayout Spacing="10">
-          <Grid ColumnDefinitions="*,Auto"><Label Text="RECOMMENDATION" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" /><Label x:Name="RecommendationMedia" Grid.Column="1" Text="UNKNOWN MEDIA" Style="{StaticResource Caption}" /></Grid>
-          <Label x:Name="RecommendationTitle" Text="Analyze this volume" FontSize="17" FontFamily="OpenSansSemibold" />
-          <Label x:Name="RecommendationSummary" Text="A scan is required before Tedd Defrag can recommend maintenance." FontSize="11" TextColor="{DynamicResource Muted}" LineHeight="1.3" />
-          <Grid ColumnDefinitions="112,*" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="7" ColumnSpacing="8">
-            <Label Text="Fragmentation" FontSize="10" TextColor="{DynamicResource Muted}" /><Label x:Name="RecommendationFragmentation" Grid.Column="1" Text="Not measured" FontSize="10" HorizontalTextAlignment="End" />
-            <Label Grid.Row="1" Text="File threshold" FontSize="10" TextColor="{DynamicResource Muted}" /><Label x:Name="RecommendationThreshold" Grid.Row="1" Grid.Column="1" Text="20 fragments" FontSize="10" HorizontalTextAlignment="End" />
-            <Label Grid.Row="2" Text="Observed rate" FontSize="10" TextColor="{DynamicResource Muted}" /><Label x:Name="RecommendationPerformance" Grid.Row="2" Grid.Column="1" Text="Not measured" FontSize="10" HorizontalTextAlignment="End" />
-            <Label Grid.Row="3" Text="Metadata" FontSize="10" TextColor="{DynamicResource Muted}" /><Label x:Name="RecommendationMetadata" Grid.Row="3" Grid.Column="1" Text="Not measured" FontSize="10" HorizontalTextAlignment="End" />
-          </Grid>
-          <Label Text="Worst fragmented streams" FontSize="10" TextColor="{DynamicResource Muted}" />
-          <Label x:Name="RecommendationCulprits" Text="Analyze to identify them." FontSize="10" LineHeight="1.3" LineBreakMode="TailTruncation" MaxLines="4" />
-          <Label x:Name="RecommendationStepsLabel" Text="Recommended operations · select one" FontSize="10" TextColor="{DynamicResource Muted}" IsVisible="False" />
-          <VerticalStackLayout x:Name="RecommendationSteps" Spacing="6" IsVisible="False">
-            <BindableLayout.ItemTemplate><DataTemplate><Button Text="{Binding Name}" CommandParameter="{Binding Operation}" Clicked="OnSelectRecommendedMethod" BackgroundColor="{DynamicResource ActionButton}" /></DataTemplate></BindableLayout.ItemTemplate>
-          </VerticalStackLayout>
-          <Button x:Name="RecommendationButton" Text="Analyze now" Clicked="OnUseRecommendation" BackgroundColor="{DynamicResource ActionButton}" />
-        </VerticalStackLayout></Border>
-        <Border Style="{StaticResource Card}"><VerticalStackLayout Spacing="8"><Label Text="Current scope" FontSize="15" FontFamily="OpenSansSemibold" /><Label x:Name="ScopeSummary" Text="All files · exclusions none · 20-fragment defrag threshold · all sizes" FontSize="11" TextColor="{DynamicResource Muted}" LineHeight="1.3" /><Button Text="Edit in Settings" Clicked="OnSettings" BackgroundColor="Transparent" TextColor="{DynamicResource Accent}" HorizontalOptions="Start" Padding="0,6" /></VerticalStackLayout></Border>
-      </VerticalStackLayout></ScrollView>
 
-      <ScrollView x:Name="SettingsContent" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,28,0,18" IsVisible="False">
-        <VerticalStackLayout Spacing="20">
-          <VerticalStackLayout Spacing="7"><Label Text="OPERATION SETTINGS" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" /><Label Text="Scope, limits, appearance, and resource policy." FontSize="30" FontAttributes="Bold" /><Label Text="These values apply to subsequent previews and runs." FontSize="12" TextColor="{DynamicResource Muted}" /></VerticalStackLayout>
-          <Border Style="{StaticResource Card}">
+          <Border Style="{StaticResource Card}" Padding="16">
+            <VerticalStackLayout Spacing="10">
+              <Grid ColumnDefinitions="*,Auto">
+                <Label Text="RECOMMENDATION" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
+                <Label x:Name="RecommendationMedia" Grid.Column="1" Text="STORAGE" Style="{StaticResource Caption}" FontSize="10" />
+              </Grid>
+              <Label x:Name="RecommendationTitle" Text="Analyze this volume" FontSize="16" FontFamily="OpenSansSemibold" />
+              <Label x:Name="RecommendationSummary" Text="Run a quick analysis to see what maintenance is recommended." FontSize="11" TextColor="{DynamicResource Muted}" LineHeight="1.3" />
+              <Label x:Name="RecommendationStepsLabel" Text="Suggested steps" FontSize="10" TextColor="{DynamicResource Muted}" IsVisible="False" />
+              <VerticalStackLayout x:Name="RecommendationSteps" Spacing="6" IsVisible="False">
+                <BindableLayout.ItemTemplate>
+                  <DataTemplate>
+                    <Button Text="{Binding Name}" CommandParameter="{Binding Operation}" Clicked="OnSelectRecommendedMethod" BackgroundColor="{DynamicResource ActionButton}" Padding="12,8" MinimumHeightRequest="34" />
+                  </DataTemplate>
+                </BindableLayout.ItemTemplate>
+              </VerticalStackLayout>
+              <Button x:Name="RecommendationButton" Text="Analyze now" Clicked="OnUseRecommendation" BackgroundColor="{DynamicResource ActionButton}" />
+              <Button x:Name="RecommendationDetailsToggle" Text="Show details" IsVisible="False" Clicked="OnToggleRecommendationDetails" BackgroundColor="Transparent" TextColor="{DynamicResource Accent}" HorizontalOptions="Start" Padding="0,2" MinimumHeightRequest="28" FontSize="11" />
+              <VerticalStackLayout x:Name="RecommendationDetailsPanel" IsVisible="False" Spacing="8">
+                <BoxView HeightRequest="1" Color="{DynamicResource Line}" />
+                <Grid ColumnDefinitions="98,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="8">
+                  <Label Text="Fragmentation" FontSize="10" TextColor="{DynamicResource Muted}" /><Label x:Name="RecommendationFragmentation" Grid.Column="1" Text="Not measured" FontSize="10" HorizontalTextAlignment="End" />
+                  <Label Grid.Row="1" Text="Threshold" FontSize="10" TextColor="{DynamicResource Muted}" /><Label x:Name="RecommendationThreshold" Grid.Row="1" Grid.Column="1" Text="20+ fragments" FontSize="10" HorizontalTextAlignment="End" />
+                  <Label Grid.Row="2" Text="Speed" FontSize="10" TextColor="{DynamicResource Muted}" /><Label x:Name="RecommendationPerformance" Grid.Row="2" Grid.Column="1" Text="Not measured" FontSize="10" HorizontalTextAlignment="End" />
+                  <Label Grid.Row="3" Text="Metadata" FontSize="10" TextColor="{DynamicResource Muted}" /><Label x:Name="RecommendationMetadata" Grid.Row="3" Grid.Column="1" Text="Not measured" FontSize="10" HorizontalTextAlignment="End" />
+                  <Label Grid.Row="4" Text="Snapshots" FontSize="10" TextColor="{DynamicResource Muted}" /><Label x:Name="RecommendationSnapshots" Grid.Row="4" Grid.Column="1" Text="Not checked" FontSize="10" HorizontalTextAlignment="End" />
+                </Grid>
+                <Label Text="Most fragmented files" FontSize="10" TextColor="{DynamicResource Muted}" />
+                <Label x:Name="RecommendationCulprits" Text="Analyze to identify them." FontSize="10" LineHeight="1.3" LineBreakMode="TailTruncation" MaxLines="4" />
+              </VerticalStackLayout>
+            </VerticalStackLayout>
+          </Border>
+        </VerticalStackLayout>
+      </ScrollView>
+
+      <ScrollView x:Name="SettingsContent" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,20,0,12" IsVisible="False">
+        <VerticalStackLayout Spacing="16">
+          <VerticalStackLayout Spacing="4">
+            <Label Text="SETTINGS" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
+            <Label Text="Scope, compression, snapshots, and performance." FontSize="24" FontAttributes="Bold" />
+            <Label Text="Changes apply to subsequent previews and runs." FontSize="12" TextColor="{DynamicResource Muted}" />
+          </VerticalStackLayout>
+
+          <Border Style="{StaticResource Card}" Padding="16">
             <Grid ColumnDefinitions="*,220" ColumnSpacing="24">
-              <VerticalStackLayout Spacing="4"><Label Text="Appearance" FontSize="17" FontFamily="OpenSansSemibold" /><Label Text="Follow the Windows theme automatically, or keep a manual light or dark override." FontSize="11" TextColor="{DynamicResource Muted}" /></VerticalStackLayout>
+              <VerticalStackLayout Spacing="3" VerticalOptions="Center">
+                <Label Text="Appearance" FontSize="15" FontFamily="OpenSansSemibold" />
+                <Label Text="Match Windows automatically or choose a light or dark theme." FontSize="11" TextColor="{DynamicResource Muted}" />
+              </VerticalStackLayout>
               <Picker x:Name="ThemePicker" Grid.Column="1" Title="Appearance" SelectedIndexChanged="OnThemeChanged" VerticalOptions="Center" />
             </Grid>
           </Border>
-          <Grid ColumnDefinitions="*,*" ColumnSpacing="16" RowDefinitions="Auto,Auto,Auto" RowSpacing="16">
-            <Border Grid.ColumnSpan="2" Style="{StaticResource Card}"><VerticalStackLayout Spacing="13">
-              <Grid ColumnDefinitions="*,Auto"><Label Text="Files and exclusions" FontSize="17" FontFamily="OpenSansSemibold" /><Button Grid.Column="1" Text="Use entire volume" Clicked="OnUseEntireVolume" Padding="14,7" /></Grid><Label x:Name="SettingsFileScope" Text="Entire volume · exclusions and file-size limits apply." FontSize="12" TextColor="{DynamicResource NoticeText}" />
-              <Label Text="Add one file, folder, wildcard, glob, or regular expression per entry. An empty Files list includes the entire volume. Exclusions always override file entries." FontSize="11" TextColor="{DynamicResource Muted}" LineHeight="1.3" />
+
+          <Border Style="{StaticResource Card}" Padding="16">
+            <VerticalStackLayout Spacing="12">
+              <Grid ColumnDefinitions="*,Auto">
+                <VerticalStackLayout Spacing="2">
+                  <Label Text="Files and exclusions" FontSize="15" FontFamily="OpenSansSemibold" />
+                  <Label x:Name="SettingsFileScope" Text="Entire volume · exclusions and file-size limits apply." FontSize="11" TextColor="{DynamicResource NoticeText}" />
+                </VerticalStackLayout>
+                <Button Grid.Column="1" Text="Use entire volume" Clicked="OnUseEntireVolume" Padding="12,6" MinimumHeightRequest="32" FontSize="11" VerticalOptions="Center" />
+              </Grid>
               <Label Text="FILES TO INCLUDE" FontSize="9" TextColor="{DynamicResource Muted}" />
               <Grid ColumnDefinitions="126,*,Auto,Auto,Auto" ColumnSpacing="8">
                 <Picker x:Name="FileRuleKind" Title="Match type" SelectedIndexChanged="OnRuleKindChanged" />
                 <Entry x:Name="FileRulePattern" Grid.Column="1" Placeholder="File, folder, wildcard, glob, or regular expression" Completed="OnAddFileRule" />
-                <Button x:Name="FileRuleBrowseButton" Grid.Column="2" Text="Choose file" Clicked="OnBrowseFileRule" Padding="14,8" />
-                <Button x:Name="FileRuleCommitButton" Grid.Column="3" Text="Add" Clicked="OnAddFileRule" Padding="14,8" />
-                <Button x:Name="FileRuleCancelButton" Grid.Column="4" Text="Cancel" Clicked="OnCancelFileRuleEdit" Padding="14,8" IsVisible="False" />
+                <Button x:Name="FileRuleBrowseButton" Grid.Column="2" Text="Choose file" Clicked="OnBrowseFileRule" Padding="12,8" />
+                <Button x:Name="FileRuleCommitButton" Grid.Column="3" Text="Add" Clicked="OnAddFileRule" Padding="12,8" />
+                <Button x:Name="FileRuleCancelButton" Grid.Column="4" Text="Cancel" Clicked="OnCancelFileRuleEdit" Padding="12,8" IsVisible="False" />
               </Grid>
               <VerticalStackLayout x:Name="FileRulesList" Spacing="6" />
               <Label Text="EXCLUSIONS" FontSize="9" TextColor="{DynamicResource Muted}" />
               <Grid ColumnDefinitions="126,*,Auto,Auto,Auto" ColumnSpacing="8">
                 <Picker x:Name="ExclusionRuleKind" Title="Match type" SelectedIndexChanged="OnRuleKindChanged" />
                 <Entry x:Name="ExclusionRulePattern" Grid.Column="1" Placeholder="Never move matches" Completed="OnAddExclusionRule" />
-                <Button x:Name="ExclusionRuleBrowseButton" Grid.Column="2" Text="Choose file" Clicked="OnBrowseExclusionRule" Padding="14,8" />
-                <Button x:Name="ExclusionRuleCommitButton" Grid.Column="3" Text="Add" Clicked="OnAddExclusionRule" Padding="14,8" />
-                <Button x:Name="ExclusionRuleCancelButton" Grid.Column="4" Text="Cancel" Clicked="OnCancelExclusionRuleEdit" Padding="14,8" IsVisible="False" />
+                <Button x:Name="ExclusionRuleBrowseButton" Grid.Column="2" Text="Choose file" Clicked="OnBrowseExclusionRule" Padding="12,8" />
+                <Button x:Name="ExclusionRuleCommitButton" Grid.Column="3" Text="Add" Clicked="OnAddExclusionRule" Padding="12,8" />
+                <Button x:Name="ExclusionRuleCancelButton" Grid.Column="4" Text="Cancel" Clicked="OnCancelExclusionRuleEdit" Padding="12,8" IsVisible="False" />
               </Grid>
               <VerticalStackLayout x:Name="ExclusionRulesList" Spacing="6" />
-              <Label Text="File entries select one file. Folder entries include that folder's descendants. Wildcards let * span directories. Globs keep * within one directory and use ** recursively. Regular expressions are case-insensitive. Patterns are matched against the full path." FontSize="10" TextColor="{DynamicResource SubtleText}" LineHeight="1.35" />
-            </VerticalStackLayout></Border>
+              <Button x:Name="PatternHelpToggle" Text="Pattern matching help" Clicked="OnTogglePatternHelp" BackgroundColor="Transparent" TextColor="{DynamicResource Accent}" HorizontalOptions="Start" Padding="0,2" MinimumHeightRequest="26" FontSize="11" />
+              <Label x:Name="PatternHelpText" IsVisible="False" Text="An empty Files list includes the entire volume, and exclusions always override inclusions. File entries select one file; Folder entries include descendants; Wildcards let * span directories; Globs keep * inside one directory and use ** recursively; Regular expressions are case-insensitive and matched against the full path." FontSize="10" TextColor="{DynamicResource SubtleText}" LineHeight="1.35" />
+            </VerticalStackLayout>
+          </Border>
 
-            <Border Grid.Row="1" Grid.ColumnSpan="2" Style="{StaticResource Card}"><VerticalStackLayout Spacing="13">
-              <Label Text="Compression" FontSize="17" FontFamily="OpenSansSemibold" />
-              <Label x:Name="CompressionNotice" Text="Compression targets are applied before the MFT is read and are available only on NTFS volumes." FontSize="11" TextColor="{DynamicResource Muted}" LineHeight="1.3" />
-              <Grid ColumnDefinitions="126,*,178,Auto,Auto,Auto" ColumnSpacing="8">
-                <Picker x:Name="CompressionRuleKind" Title="Match type" SelectedIndexChanged="OnRuleKindChanged" />
-                <Entry x:Name="CompressionRulePattern" Grid.Column="1" Placeholder="File, folder, wildcard, glob, or regular expression" Completed="OnAddCompressionRule" />
-                <Picker x:Name="CompressionModePicker" Grid.Column="2" Title="Compression type" />
-                <Button x:Name="CompressionRuleBrowseButton" Grid.Column="3" Text="Choose file" Clicked="OnBrowseCompressionRule" Padding="14,8" />
-                <Button x:Name="CompressionRuleCommitButton" Grid.Column="4" Text="Add" Clicked="OnAddCompressionRule" Padding="14,8" />
-                <Button x:Name="CompressionRuleCancelButton" Grid.Column="5" Text="Cancel" Clicked="OnCancelCompressionRuleEdit" Padding="14,8" IsVisible="False" />
+          <Border Style="{StaticResource Card}" Padding="16">
+            <VerticalStackLayout Spacing="12">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                <VerticalStackLayout Spacing="2">
+                  <Label Text="Compression" FontSize="15" FontFamily="OpenSansSemibold" />
+                  <Label x:Name="CompressionNotice" Text="Optional NTFS file compression applied before analysis." FontSize="11" TextColor="{DynamicResource Muted}" LineHeight="1.3" />
+                </VerticalStackLayout>
+                <Button x:Name="CompressionSettingsToggle" Grid.Column="1" Text="Show options" Clicked="OnToggleCompressionSettings" Padding="12,6" MinimumHeightRequest="32" FontSize="11" VerticalOptions="Center" />
               </Grid>
-              <VerticalStackLayout x:Name="CompressionRulesList" Spacing="6" />
-              <Label Text="EXCLUDE FILE TYPES" FontSize="9" TextColor="{DynamicResource Muted}" />
-              <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
-                <Entry x:Name="CompressionExtensionEntry" Placeholder="Extensions separated by commas, for example .zip, .jpg" Completed="OnAddCompressionExtensions" />
-                <Button Grid.Column="1" Text="Add" Clicked="OnAddCompressionExtensions" Padding="14,8" />
-                <Button Grid.Column="2" Text="Reset defaults" Clicked="OnResetCompressionExtensions" Padding="14,8" />
-              </Grid>
-              <Label x:Name="CompressionExtensionsSummary" FontSize="10" TextColor="{DynamicResource SubtleText}" />
-              <FlexLayout x:Name="CompressionExtensionsList" Wrap="Wrap" Direction="Row" />
-              <Label Text="NONE removes NTFS or WOF file compression. XPRESS and LZX use the Windows Overlay Filter file provider. Try all tests every algorithm only for currently uncompressed files, retains the smallest result, and can be write-intensive." FontSize="10" TextColor="{DynamicResource SubtleText}" LineHeight="1.35" />
-            </VerticalStackLayout></Border>
+              <VerticalStackLayout x:Name="CompressionSettingsPanel" IsVisible="False" Spacing="12">
+                <Grid ColumnDefinitions="126,*,178,Auto,Auto,Auto" ColumnSpacing="8">
+                  <Picker x:Name="CompressionRuleKind" Title="Match type" SelectedIndexChanged="OnRuleKindChanged" />
+                  <Entry x:Name="CompressionRulePattern" Grid.Column="1" Placeholder="File, folder, wildcard, glob, or regular expression" Completed="OnAddCompressionRule" />
+                  <Picker x:Name="CompressionModePicker" Grid.Column="2" Title="Compression type" />
+                  <Button x:Name="CompressionRuleBrowseButton" Grid.Column="3" Text="Choose file" Clicked="OnBrowseCompressionRule" Padding="12,8" />
+                  <Button x:Name="CompressionRuleCommitButton" Grid.Column="4" Text="Add" Clicked="OnAddCompressionRule" Padding="12,8" />
+                  <Button x:Name="CompressionRuleCancelButton" Grid.Column="5" Text="Cancel" Clicked="OnCancelCompressionRuleEdit" Padding="12,8" IsVisible="False" />
+                </Grid>
+                <VerticalStackLayout x:Name="CompressionRulesList" Spacing="6" />
+                <Label Text="EXCLUDE FILE TYPES" FontSize="9" TextColor="{DynamicResource Muted}" />
+                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                  <Entry x:Name="CompressionExtensionEntry" Placeholder="Extensions separated by commas, e.g. .zip, .jpg" Completed="OnAddCompressionExtensions" />
+                  <Button Grid.Column="1" Text="Add" Clicked="OnAddCompressionExtensions" Padding="12,8" />
+                  <Button Grid.Column="2" Text="Reset defaults" Clicked="OnResetCompressionExtensions" Padding="12,8" />
+                </Grid>
+                <Label x:Name="CompressionExtensionsSummary" FontSize="10" TextColor="{DynamicResource SubtleText}" />
+                <FlexLayout x:Name="CompressionExtensionsList" Wrap="Wrap" Direction="Row" />
+                <Label Text="NONE removes compression. XPRESS and LZX use Windows Overlay Filter compression. Try all tests each algorithm on uncompressed files and keeps the smallest." FontSize="10" TextColor="{DynamicResource SubtleText}" LineHeight="1.35" />
+              </VerticalStackLayout>
+            </VerticalStackLayout>
+          </Border>
 
-            <Border Grid.Row="2" Grid.ColumnSpan="2" Style="{StaticResource Card}"><VerticalStackLayout Spacing="13">
-              <Grid ColumnDefinitions="*,Auto"><VerticalStackLayout Spacing="4"><Label Text="Performance utilization" FontSize="17" FontFamily="OpenSansSemibold" /><Label Text="Control resource use and operation constraints for subsequent previews and runs." FontSize="11" TextColor="{DynamicResource Muted}" /></VerticalStackLayout><Button x:Name="AdvancedToggle" Grid.Column="1" Text="Show controls" Clicked="OnToggleAdvanced" Padding="14,8" /></Grid>
-              <Label x:Name="SettingsPageInputError" IsVisible="False" FontSize="11" TextColor="{DynamicResource DangerText}" /><VerticalStackLayout x:Name="AdvancedPanel" IsVisible="False" Spacing="13">
+          <Border Style="{StaticResource Card}" Padding="16">
+            <VerticalStackLayout Spacing="12">
+              <VerticalStackLayout Spacing="2">
+                <Label Text="Drive snapshots (VSS)" FontSize="15" FontFamily="OpenSansSemibold" />
+                <Label x:Name="SnapshotVolumeStatus" Text="Select a volume to inspect Volume Shadow Copy status." FontSize="11" TextColor="{DynamicResource Muted}" LineHeight="1.3" />
+              </VerticalStackLayout>
+              <Grid ColumnDefinitions="*,260" ColumnSpacing="20">
+                <VerticalStackLayout Spacing="2" VerticalOptions="Center">
+                  <Label Text="Snapshot handling" FontSize="13" FontFamily="OpenSansSemibold" />
+                  <Label x:Name="SnapshotModeDescription" Text="Allows targeted defragmentation with VSS safeguards and Windows maintenance; blocks high-churn operations while shadow copies exist." FontSize="11" TextColor="{DynamicResource Muted}" LineHeight="1.3" />
+                </VerticalStackLayout>
+                <Picker x:Name="SnapshotModePicker" Grid.Column="1" Title="Snapshot handling" SelectedIndexChanged="OnSnapshotSettingsChanged" VerticalOptions="Center" />
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
+                <VerticalStackLayout Spacing="2" VerticalOptions="Center">
+                  <Label Text="Exclude System Volume Information" FontSize="13" FontFamily="OpenSansSemibold" />
+                  <Label Text="Always keep shadow-copy storage and System Restore data out of custom relocation, compression, and ReFS deduplication." FontSize="11" TextColor="{DynamicResource Muted}" LineHeight="1.3" />
+                </VerticalStackLayout>
+                <Switch x:Name="ExcludeSviSwitch" Grid.Column="1" IsToggled="True" VerticalOptions="Center" Toggled="OnSnapshotSettingsChanged" />
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
+                <VerticalStackLayout Spacing="2" VerticalOptions="Center">
+                  <Label Text="Align relocations to 16 KiB VSS blocks" FontSize="13" FontFamily="OpenSansSemibold" />
+                  <Label Text="In Protect mode, aligns destinations to VolSnap's 16 KiB copy-on-write block boundary when cluster size is smaller than 16 KiB." FontSize="11" TextColor="{DynamicResource Muted}" LineHeight="1.3" />
+                </VerticalStackLayout>
+                <Switch x:Name="AlignVssSwitch" Grid.Column="1" IsToggled="True" VerticalOptions="Center" Toggled="OnSnapshotSettingsChanged" />
+              </Grid>
+              <VerticalStackLayout Spacing="4">
+                <Label Text="MAX FRAGMENT SIZE WITH SNAPSHOTS · MiB" FontSize="9" TextColor="{DynamicResource Muted}" />
+                <local:ConstrainedEntry x:Name="SnapshotMaxFragmentEntry" Text="64" Keyboard="Numeric" Placeholder="64 · 0 = unlimited" />
+                <Label Text="In Protect mode, preserves extents at or above this size in place when shadow copies exist (default 64 MiB, matching Windows Defrag). Set to 0 for no size cap." FontSize="10" TextColor="{DynamicResource SubtleText}" LineHeight="1.35" />
+              </VerticalStackLayout>
+            </VerticalStackLayout>
+          </Border>
+
+          <Border Style="{StaticResource Card}" Padding="16">
+            <VerticalStackLayout Spacing="12">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                <VerticalStackLayout Spacing="2">
+                  <Label Text="Performance &amp; limits" FontSize="15" FontFamily="OpenSansSemibold" />
+                  <Label Text="Optional resource caps, worker counts, and operation limits." FontSize="11" TextColor="{DynamicResource Muted}" />
+                </VerticalStackLayout>
+                <Button x:Name="AdvancedToggle" Grid.Column="1" Text="Show controls" Clicked="OnToggleAdvanced" Padding="12,6" MinimumHeightRequest="32" FontSize="11" VerticalOptions="Center" />
+              </Grid>
+              <Label x:Name="SettingsPageInputError" IsVisible="False" FontSize="11" TextColor="{DynamicResource DangerText}" />
+              <VerticalStackLayout x:Name="AdvancedPanel" IsVisible="False" Spacing="12">
                 <Picker x:Name="ResourcePreset" Title="Resource preset" SelectedIndexChanged="OnPresetChanged" />
                 <Grid ColumnDefinitions="*,*,*,*" ColumnSpacing="8">
                   <VerticalStackLayout><Label Text="COMPRESSION WORKERS · 0–32" FontSize="9" TextColor="{DynamicResource Muted}" /><local:ConstrainedEntry x:Name="CompressionWorkersEntry" Text="0" Keyboard="Numeric" /></VerticalStackLayout>
@@ -160,239 +429,384 @@
                   <VerticalStackLayout Grid.Column="2"><Label Text="PLANNER WORKERS · 0–32" FontSize="9" TextColor="{DynamicResource Muted}" /><local:ConstrainedEntry x:Name="PlanningWorkersEntry" Text="0" Keyboard="Numeric" /></VerticalStackLayout>
                   <VerticalStackLayout Grid.Column="3"><Label Text="MOVE QUEUE DEPTH · 1–32" FontSize="9" TextColor="{DynamicResource Muted}" /><local:ConstrainedEntry x:Name="MoveQueueEntry" Text="16" Keyboard="Numeric" /></VerticalStackLayout>
                 </Grid>
-                <Label Text="Performance is the default: automatic compression, scan, and planning concurrency, up to 16 independent file moves, and no CPU, memory, or bandwidth throttle. Zero selects an automatic worker count. Metadata operations remain serial. On HDDs, a deep move queue may increase seeking; select Balanced if responsiveness matters." FontSize="11" TextColor="{DynamicResource Muted}" LineHeight="1.3" />
-                <VerticalStackLayout Spacing="4"><Grid ColumnDefinitions="*,Auto"><Label Text="Verify each relocation" VerticalOptions="Center" /><Switch x:Name="VerifyMovesSwitch" Grid.Column="1" IsToggled="True" Toggled="OnSettingsValueChanged" /></Grid><Label Text="Disabling this skips the post-move extent read for speed. It does not discard file data: NTFS still validates each relocation. The mandatory final scan reconciles the actual layout if disk activity changed the plan." FontSize="10" TextColor="{DynamicResource SubtleText}" LineHeight="1.35" /></VerticalStackLayout>
-                <Grid ColumnDefinitions="*,Auto"><Label Text="CPU ceiling" TextColor="{DynamicResource Muted}" /><Label x:Name="CpuValue" Grid.Column="1" Text="100%" TextColor="{DynamicResource Accent}" /></Grid><Slider x:Name="CpuSlider" Minimum="1" Maximum="100" Value="100" ValueChanged="OnResourceChanged" />
+                <Label Text="Zero chooses worker counts automatically. Select Balanced on HDDs if system responsiveness matters." FontSize="10" TextColor="{DynamicResource SubtleText}" />
+                <VerticalStackLayout Spacing="3">
+                  <Grid ColumnDefinitions="*,Auto"><Label Text="Verify each relocation" VerticalOptions="Center" /><Switch x:Name="VerifyMovesSwitch" Grid.Column="1" IsToggled="True" Toggled="OnSettingsValueChanged" /></Grid>
+                  <Label Text="Checks each moved file immediately. Turning off speeds up relocation; a final scan still reconciles the layout." FontSize="10" TextColor="{DynamicResource SubtleText}" LineHeight="1.3" />
+                </VerticalStackLayout>
+                <Grid ColumnDefinitions="*,Auto"><Label Text="CPU ceiling" TextColor="{DynamicResource Muted}" /><Label x:Name="CpuValue" Grid.Column="1" Text="100%" TextColor="{DynamicResource Accent}" /></Grid>
+                <Slider x:Name="CpuSlider" Minimum="1" Maximum="100" Value="100" ValueChanged="OnResourceChanged" />
                 <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
                   <VerticalStackLayout><Label Text="MEMORY CAP · MiB" FontSize="9" TextColor="{DynamicResource Muted}" /><local:ConstrainedEntry x:Name="MemoryEntry" Text="0" Keyboard="Numeric" Placeholder="0 · unlimited" /></VerticalStackLayout>
-                  <VerticalStackLayout Grid.Column="1"><Label Text="RELOCATION BANDWIDTH · MiB/s" FontSize="9" TextColor="{DynamicResource Muted}" /><local:ConstrainedEntry x:Name="IoEntry" Text="0" Keyboard="Numeric" Placeholder="0 · unlimited" /></VerticalStackLayout>
+                  <VerticalStackLayout Grid.Column="1"><Label Text="BANDWIDTH LIMIT · MiB/s" FontSize="9" TextColor="{DynamicResource Muted}" /><local:ConstrainedEntry x:Name="IoEntry" Text="0" Keyboard="Numeric" Placeholder="0 · unlimited" /></VerticalStackLayout>
                 </Grid>
-                <Label Text="Enter whole MiB/s; 0 disables pacing. For reference, 7.5 GiB/s is 7,680 MiB/s. A nonzero memory cap must be at least 256 MiB." FontSize="10" TextColor="{DynamicResource SubtleText}" />
-                <Grid ColumnDefinitions="*,Auto"><Label Text="Only while idle" VerticalOptions="Center" /><Switch x:Name="IdleSwitch" Grid.Column="1" /></Grid><Grid ColumnDefinitions="*,Auto"><Label Text="AC power only" VerticalOptions="Center" /><Switch x:Name="AcSwitch" Grid.Column="1" /></Grid><Grid ColumnDefinitions="*,Auto"><Label Text="Background priority" VerticalOptions="Center" /><Switch x:Name="BackgroundSwitch" Grid.Column="1" /></Grid>
-                <local:ConstrainedEntry x:Name="AffinityEntry" Placeholder="CPU affinity · hex mask, or automatic" /><Label Text="Affinity limits eligible cores. It does not guarantee cache isolation." FontSize="10" TextColor="{DynamicResource SubtleText}" />
-                <BoxView HeightRequest="1" Color="{DynamicResource Line}" Margin="0,5" />
-                <Label Text="Operation constraints" FontSize="15" FontFamily="OpenSansSemibold" />
-                <Label Text="Zero means unlimited. Limits are useful for maintenance windows; they are not required for ordinary operation." FontSize="11" TextColor="{DynamicResource Muted}" LineHeight="1.3" />
-                <Grid ColumnDefinitions="*,*" ColumnSpacing="8"><VerticalStackLayout><Label Text="WRITE BUDGET · MiB" FontSize="9" TextColor="{DynamicResource Muted}" /><local:ConstrainedEntry x:Name="BudgetEntry" Text="0" Keyboard="Numeric" /></VerticalStackLayout><VerticalStackLayout Grid.Column="1"><Label Text="TIME LIMIT · MIN" FontSize="9" TextColor="{DynamicResource Muted}" /><local:ConstrainedEntry x:Name="MinutesEntry" Text="0" Keyboard="Numeric" /></VerticalStackLayout></Grid>
-                <VerticalStackLayout><Label Text="SHRINK BOUNDARY · MiB" FontSize="9" TextColor="{DynamicResource Muted}" /><local:ConstrainedEntry x:Name="BoundaryEntry" Placeholder="Required only by Prepare for shrink" Keyboard="Numeric" /></VerticalStackLayout>
+                <Grid ColumnDefinitions="*,Auto"><Label Text="Only while idle" VerticalOptions="Center" /><Switch x:Name="IdleSwitch" Grid.Column="1" /></Grid>
+                <Grid ColumnDefinitions="*,Auto"><Label Text="AC power only" VerticalOptions="Center" /><Switch x:Name="AcSwitch" Grid.Column="1" /></Grid>
+                <Grid ColumnDefinitions="*,Auto"><Label Text="Background priority" VerticalOptions="Center" /><Switch x:Name="BackgroundSwitch" Grid.Column="1" /></Grid>
+                <local:ConstrainedEntry x:Name="AffinityEntry" Placeholder="CPU affinity · hex mask, or automatic" />
+                <BoxView HeightRequest="1" Color="{DynamicResource Line}" Margin="0,4" />
+                <Label Text="Operation limits" FontSize="14" FontFamily="OpenSansSemibold" />
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                  <VerticalStackLayout><Label Text="WRITE BUDGET · MiB" FontSize="9" TextColor="{DynamicResource Muted}" /><local:ConstrainedEntry x:Name="BudgetEntry" Text="0" Keyboard="Numeric" /></VerticalStackLayout>
+                  <VerticalStackLayout Grid.Column="1"><Label Text="TIME LIMIT · MIN" FontSize="9" TextColor="{DynamicResource Muted}" /><local:ConstrainedEntry x:Name="MinutesEntry" Text="0" Keyboard="Numeric" /></VerticalStackLayout>
+                </Grid>
+                <VerticalStackLayout><Label Text="SHRINK BOUNDARY · MiB" FontSize="9" TextColor="{DynamicResource Muted}" /><local:ConstrainedEntry x:Name="BoundaryEntry" Placeholder="Required only for Prepare for shrink" Keyboard="Numeric" /></VerticalStackLayout>
                 <Grid ColumnDefinitions="*,*,*" ColumnSpacing="8">
-                  <VerticalStackLayout><Label Text="MINIMUM FRAGMENTS · 2+" FontSize="9" TextColor="{DynamicResource Muted}" /><local:ConstrainedEntry x:Name="MinFragmentsEntry" Text="20" Keyboard="Numeric" TextChanged="OnScopeChanged" /></VerticalStackLayout>
+                  <VerticalStackLayout><Label Text="MIN FRAGMENTS · 2+" FontSize="9" TextColor="{DynamicResource Muted}" /><local:ConstrainedEntry x:Name="MinFragmentsEntry" Text="20" Keyboard="Numeric" TextChanged="OnScopeChanged" /></VerticalStackLayout>
                   <VerticalStackLayout Grid.Column="1"><Label Text="MIN FILE · MiB" FontSize="9" TextColor="{DynamicResource Muted}" /><local:ConstrainedEntry x:Name="MinFileSizeEntry" Placeholder="Any" Keyboard="Numeric" TextChanged="OnScopeChanged" /></VerticalStackLayout>
                   <VerticalStackLayout Grid.Column="2"><Label Text="MAX FILE · MiB" FontSize="9" TextColor="{DynamicResource Muted}" /><local:ConstrainedEntry x:Name="MaxFileSizeEntry" Placeholder="Any" Keyboard="Numeric" TextChanged="OnScopeChanged" /></VerticalStackLayout>
                 </Grid>
-                <Label Text="Twenty fragments is a conservative write-avoidance default. The threshold applies to Minimum-write and Defragment files; packing and ordering methods ignore it." FontSize="10" TextColor="{DynamicResource SubtleText}" LineHeight="1.35" />
-                <BoxView HeightRequest="1" Color="{DynamicResource Line}" Margin="0,5" />
-                <Label Text="Storage concurrency" FontSize="15" FontFamily="OpenSansSemibold" /><Label Text="Volumes sharing a disk queue automatically." FontSize="11" TextColor="{DynamicResource Muted}" /><Grid ColumnDefinitions="*,Auto"><Label Text="Allow shared-disk parallelism" FontSize="11" VerticalOptions="Center" /><Switch x:Name="SharedSwitch" Grid.Column="1" /></Grid><local:ConstrainedEntry x:Name="ParallelEntry" Text="2" Keyboard="Numeric" Placeholder="Concurrent volumes" /><Button x:Name="SaveConcurrencyButton" Text="Save concurrency settings" Clicked="OnSaveConcurrency" /><Label x:Name="TopologyText" FontSize="10" TextColor="{DynamicResource SubtleText}" />
+                <BoxView HeightRequest="1" Color="{DynamicResource Line}" Margin="0,4" />
+                <Label Text="Storage concurrency" FontSize="14" FontFamily="OpenSansSemibold" />
+                <Grid ColumnDefinitions="*,Auto"><Label Text="Allow shared-disk parallelism" FontSize="11" VerticalOptions="Center" /><Switch x:Name="SharedSwitch" Grid.Column="1" /></Grid>
+                <local:ConstrainedEntry x:Name="ParallelEntry" Text="2" Keyboard="Numeric" Placeholder="Concurrent volumes" />
+                <Button x:Name="SaveConcurrencyButton" Text="Save concurrency settings" Clicked="OnSaveConcurrency" HorizontalOptions="Start" />
+                <Label x:Name="TopologyText" FontSize="10" TextColor="{DynamicResource SubtleText}" />
               </VerticalStackLayout>
-            </VerticalStackLayout></Border>
-          </Grid>
+            </VerticalStackLayout>
+          </Border>
         </VerticalStackLayout>
       </ScrollView>
 
-      <ScrollView x:Name="CleanupContent" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,28,0,18" IsVisible="False">
-        <VerticalStackLayout Spacing="20">
-          <VerticalStackLayout Spacing="7"><Label Text="CLEAN UP" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" /><Label Text="Remove temporary and cached files." FontSize="30" FontAttributes="Bold" /><Label Text="Fewer files make analysis and defragmentation faster. Select the items to remove, then scan for an estimate or clean now." FontSize="12" TextColor="{DynamicResource Muted}" /></VerticalStackLayout>
-          <Border Style="{StaticResource Card}"><VerticalStackLayout Spacing="13">
-            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="24">
-              <VerticalStackLayout Spacing="4"><Label Text="Run this cleanup before defrag" FontSize="17" FontFamily="OpenSansSemibold" /><Label Text="Before each run that changes the disk, remove the selected items. Browser items are skipped while the browser runs." FontSize="11" TextColor="{DynamicResource Muted}" LineHeight="1.3" /></VerticalStackLayout>
-              <Switch x:Name="CleanupBeforeDefragSwitch" Grid.Column="1" VerticalOptions="Center" Toggled="OnCleanupBeforeDefragToggled" />
-            </Grid>
-            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="24">
-              <VerticalStackLayout Spacing="4"><Label Text="Include hidden, system and read-only files" FontSize="13" FontFamily="OpenSansSemibold" /><Label Text="Off: these files and hidden or system folders stay. Applications sometimes mark files they still need this way." FontSize="11" TextColor="{DynamicResource Muted}" LineHeight="1.3" /></VerticalStackLayout>
-              <Switch x:Name="CleanupHiddenSwitch" Grid.Column="1" VerticalOptions="Center" Toggled="OnCleanupOptionToggled" />
-            </Grid>
-            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="24">
-              <VerticalStackLayout Spacing="4"><Label Text="Remove empty folders" FontSize="13" FontFamily="OpenSansSemibold" /><Label Text="Off: folders stay, even when all their files are removed." FontSize="11" TextColor="{DynamicResource Muted}" LineHeight="1.3" /></VerticalStackLayout>
-              <Switch x:Name="CleanupEmptyFoldersSwitch" Grid.Column="1" VerticalOptions="Center" Toggled="OnCleanupOptionToggled" />
-            </Grid>
-            <BoxView HeightRequest="1" Color="{DynamicResource Line}" />
-            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
-              <VerticalStackLayout Spacing="3" VerticalOptions="Center"><Label x:Name="CleanupSummary" Text="Not scanned" FontSize="15" FontFamily="OpenSansSemibold" /><Label x:Name="CleanupStatus" Text="Scan to estimate the space to recover." FontSize="11" TextColor="{DynamicResource Muted}" LineBreakMode="MiddleTruncation" MaxLines="2" /></VerticalStackLayout>
-              <Button x:Name="CleanupScanButton" Grid.Column="1" Text="Scan" Clicked="OnCleanupScan" BackgroundColor="{DynamicResource ActionButton}" VerticalOptions="Center" />
-              <Button x:Name="CleanupRunButton" Grid.Column="2" Text="Clean selected  →" Clicked="OnCleanupRun" BackgroundColor="{DynamicResource Accent}" TextColor="{DynamicResource PrimaryText}" VerticalOptions="Center" />
-            </Grid>
-            <ProgressBar x:Name="CleanupProgress" Progress="0" ProgressColor="{DynamicResource Accent}" BackgroundColor="{DynamicResource Track}" HeightRequest="3" IsVisible="False" />
-          </VerticalStackLayout></Border>
-          <VerticalStackLayout x:Name="CleanupCategories" Spacing="16" />
+      <ScrollView x:Name="CleanupContent" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,20,0,12" IsVisible="False">
+        <VerticalStackLayout Spacing="16">
+          <VerticalStackLayout Spacing="4">
+            <Label Text="CLEAN UP" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
+            <Label Text="Remove temporary and cached files." FontSize="24" FontAttributes="Bold" />
+            <Label Text="Fewer unneeded files make analysis and optimization faster." FontSize="12" TextColor="{DynamicResource Muted}" />
+          </VerticalStackLayout>
+          <Border Style="{StaticResource Card}" Padding="16">
+            <VerticalStackLayout Spacing="12">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
+                <VerticalStackLayout Spacing="2" VerticalOptions="Center">
+                  <Label Text="Run cleanup before optimization" FontSize="15" FontFamily="OpenSansSemibold" />
+                  <Label Text="Removes selected items before each disk run. Running browsers are skipped." FontSize="11" TextColor="{DynamicResource Muted}" />
+                </VerticalStackLayout>
+                <Switch x:Name="CleanupBeforeDefragSwitch" Grid.Column="1" VerticalOptions="Center" Toggled="OnCleanupBeforeDefragToggled" />
+              </Grid>
+              <BoxView HeightRequest="1" Color="{DynamicResource Line}" />
+              <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                <VerticalStackLayout Spacing="2" VerticalOptions="Center">
+                  <Label x:Name="CleanupSummary" Text="Not scanned" FontSize="15" FontFamily="OpenSansSemibold" />
+                  <Label x:Name="CleanupStatus" Text="Scan to estimate space to recover." FontSize="11" TextColor="{DynamicResource Muted}" LineBreakMode="MiddleTruncation" MaxLines="2" />
+                </VerticalStackLayout>
+                <Button x:Name="CleanupScanButton" Grid.Column="1" Text="Scan" Clicked="OnCleanupScan" BackgroundColor="{DynamicResource ActionButton}" VerticalOptions="Center" />
+                <Button x:Name="CleanupRunButton" Grid.Column="2" Text="Clean selected  →" Clicked="OnCleanupRun" BackgroundColor="{DynamicResource Accent}" TextColor="{DynamicResource PrimaryText}" VerticalOptions="Center" />
+              </Grid>
+              <ProgressBar x:Name="CleanupProgress" Progress="0" ProgressColor="{DynamicResource Accent}" BackgroundColor="{DynamicResource Track}" HeightRequest="3" IsVisible="False" />
+              <Button x:Name="CleanupOptionsToggle" Text="More options" Clicked="OnToggleCleanupOptions" BackgroundColor="Transparent" TextColor="{DynamicResource Accent}" HorizontalOptions="Start" Padding="0,2" MinimumHeightRequest="26" FontSize="11" />
+              <VerticalStackLayout x:Name="CleanupOptionsPanel" IsVisible="False" Spacing="10">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
+                  <VerticalStackLayout Spacing="2">
+                    <Label Text="Include hidden, system and read-only files" FontSize="13" FontFamily="OpenSansSemibold" />
+                    <Label Text="Off by default: applications sometimes mark files they still need this way." FontSize="11" TextColor="{DynamicResource Muted}" />
+                  </VerticalStackLayout>
+                  <Switch x:Name="CleanupHiddenSwitch" Grid.Column="1" VerticalOptions="Center" Toggled="OnCleanupOptionToggled" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
+                  <VerticalStackLayout Spacing="2">
+                    <Label Text="Remove empty folders" FontSize="13" FontFamily="OpenSansSemibold" />
+                    <Label Text="Off by default: folders stay even when emptied." FontSize="11" TextColor="{DynamicResource Muted}" />
+                  </VerticalStackLayout>
+                  <Switch x:Name="CleanupEmptyFoldersSwitch" Grid.Column="1" VerticalOptions="Center" Toggled="OnCleanupOptionToggled" />
+                </Grid>
+              </VerticalStackLayout>
+            </VerticalStackLayout>
+          </Border>
+          <VerticalStackLayout x:Name="CleanupCategories" Spacing="14" />
         </VerticalStackLayout>
       </ScrollView>
 
-      <Grid Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" VerticalOptions="Center"><Label x:Name="FooterStatus" Text="●  Discovering available volumes…" FontSize="10" TextColor="{DynamicResource Accent}" /><Label Grid.Column="1" Text="NTFS · ReFS · FAT  /  .NET 11  /  TEDD" FontSize="9" CharacterSpacing="1" TextColor="{DynamicResource SubtleText}" /><VerticalStackLayout x:Name="UpdateProgressPanel" Grid.Row="1" Grid.ColumnSpan="2" IsVisible="False" Spacing="3"><Label x:Name="UpdateStatus" FontSize="10" TextColor="{DynamicResource Accent}" /><ProgressBar x:Name="UpdateDownloadProgress" Progress="0" ProgressColor="{DynamicResource Accent}" BackgroundColor="{DynamicResource Track}" HeightRequest="4" /></VerticalStackLayout></Grid>
+      <Grid Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" VerticalOptions="Center">
+        <Label x:Name="FooterStatus" Text="●  Discovering available volumes…" FontSize="10" TextColor="{DynamicResource Accent}" LineBreakMode="TailTruncation" MaxLines="1" />
+        <Label Grid.Column="1" Text="Administrator" FontSize="10" TextColor="{DynamicResource SubtleText}" />
+        <VerticalStackLayout x:Name="UpdateProgressPanel" Grid.Row="1" Grid.ColumnSpan="2" IsVisible="False" Spacing="3">
+          <Label x:Name="UpdateStatus" FontSize="10" TextColor="{DynamicResource Accent}" />
+          <ProgressBar x:Name="UpdateDownloadProgress" Progress="0" ProgressColor="{DynamicResource Accent}" BackgroundColor="{DynamicResource Track}" HeightRequest="4" />
+        </VerticalStackLayout>
+      </Grid>
     </Grid>
 
-    <Grid x:Name="ClusterOverlay" IsVisible="False" BackgroundColor="{DynamicResource Overlay}" Padding="60" ZIndex="110">
-      <Border Style="{StaticResource Card}" WidthRequest="760" MaximumHeightRequest="680" HorizontalOptions="Center" VerticalOptions="Center" Stroke="{DynamicResource ModalLine}" Background="{DynamicResource ModalSurface}" Padding="22">
+    <Grid x:Name="ClusterOverlay" IsVisible="False" BackgroundColor="{DynamicResource Overlay}" Padding="50" ZIndex="110">
+      <Border Style="{StaticResource Card}" WidthRequest="740" MaximumHeightRequest="660" HorizontalOptions="Center" VerticalOptions="Center" Stroke="{DynamicResource ModalLine}" Background="{DynamicResource ModalSurface}" Padding="22">
         <Grid RowDefinitions="Auto,*,Auto" RowSpacing="14">
-          <VerticalStackLayout Spacing="6"><Label Text="FILES IN CLUSTER RANGE" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" /><Label x:Name="ClusterTitle" Text="Cluster contents" FontSize="24" FontAttributes="Bold" /><Label x:Name="ClusterSubtitle" FontSize="11" TextColor="{DynamicResource Muted}" /></VerticalStackLayout>
+          <VerticalStackLayout Spacing="5">
+            <Label Text="FILES IN THIS AREA" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
+            <Label x:Name="ClusterTitle" Text="Files in this area" FontSize="22" FontAttributes="Bold" />
+            <Label x:Name="ClusterSubtitle" FontSize="11" TextColor="{DynamicResource Muted}" />
+          </VerticalStackLayout>
           <ActivityIndicator x:Name="ClusterLookupSpinner" Grid.Row="1" IsVisible="False" IsRunning="False" HorizontalOptions="Center" VerticalOptions="Center" />
-          <CollectionView x:Name="ClusterFilesList" Grid.Row="1" SelectionMode="Single" SelectionChanged="OnClusterFileSelected"><CollectionView.ItemTemplate><DataTemplate><Border Stroke="{DynamicResource OptionStroke}" Background="{DynamicResource OptionSurface}" StrokeShape="RoundRectangle 8" Padding="12" Margin="0,0,0,7">
-            <VisualStateManager.VisualStateGroups>
-              <VisualStateGroup Name="CommonStates">
-                <VisualState Name="Normal" />
-                <VisualState Name="Selected"><VisualState.Setters>
-                  <Setter Property="Background" Value="{DynamicResource SelectionSurface}" />
-                  <Setter Property="Stroke" Value="{DynamicResource HighlightText}" />
-                </VisualState.Setters></VisualState>
-              </VisualStateGroup>
-            </VisualStateManager.VisualStateGroups>
-            <Grid ColumnDefinitions="*,100,110" RowDefinitions="Auto,Auto" ColumnSpacing="10"><Label Text="{Binding DisplayPath}" FontSize="12" LineBreakMode="MiddleTruncation" MaxLines="1" /><Label Grid.Row="1" Text="{Binding Status}" FontSize="9" TextColor="{DynamicResource SubtleText}" /><Label Grid.Column="1" Text="{Binding ClusterLabel}" FontSize="11" HorizontalOptions="End" /><Label Grid.Column="2" Text="{Binding BytesLabel}" FontSize="11" HorizontalOptions="End" /></Grid></Border></DataTemplate></CollectionView.ItemTemplate><CollectionView.EmptyView><Label Text="No file-backed streams overlap this range." Padding="20" HorizontalTextAlignment="Center" TextColor="{DynamicResource Muted}" /></CollectionView.EmptyView></CollectionView>
-          <HorizontalStackLayout Grid.Row="2" HorizontalOptions="End" Spacing="8"><Button x:Name="HighlightClusterFileButton" Text="Highlight selected" Clicked="OnHighlightClusterFile" IsEnabled="False" BackgroundColor="{DynamicResource ActionButton}" /><Button Text="Close" Clicked="OnCloseClusterFiles" /></HorizontalStackLayout>
+          <CollectionView x:Name="ClusterFilesList" Grid.Row="1" SelectionMode="Single" SelectionChanged="OnClusterFileSelected">
+            <CollectionView.ItemTemplate>
+              <DataTemplate>
+                <Border Stroke="{DynamicResource OptionStroke}" Background="{DynamicResource OptionSurface}" StrokeShape="RoundRectangle 8" Padding="12" Margin="0,0,0,7">
+                  <VisualStateManager.VisualStateGroups>
+                    <VisualStateGroup Name="CommonStates">
+                      <VisualState Name="Normal" />
+                      <VisualState Name="Selected">
+                        <VisualState.Setters>
+                          <Setter Property="Background" Value="{DynamicResource SelectionSurface}" />
+                          <Setter Property="Stroke" Value="{DynamicResource HighlightText}" />
+                        </VisualState.Setters>
+                      </VisualState>
+                    </VisualStateGroup>
+                  </VisualStateManager.VisualStateGroups>
+                  <Grid ColumnDefinitions="*,110,96" RowDefinitions="Auto,Auto" ColumnSpacing="10">
+                    <Label Text="{Binding DisplayPath}" FontSize="12" LineBreakMode="MiddleTruncation" MaxLines="1" />
+                    <Label Grid.Row="1" Text="{Binding Status}" FontSize="9" TextColor="{DynamicResource SubtleText}" />
+                    <Label Grid.Column="1" Text="{Binding FragmentsLabel}" FontSize="11" TextColor="{DynamicResource Muted}" HorizontalOptions="End" VerticalOptions="Center" />
+                    <Label Grid.Column="2" Text="{Binding BytesLabel}" FontSize="11" HorizontalOptions="End" VerticalOptions="Center" />
+                  </Grid>
+                </Border>
+              </DataTemplate>
+            </CollectionView.ItemTemplate>
+            <CollectionView.EmptyView>
+              <Label Text="No files occupy this area." Padding="20" HorizontalTextAlignment="Center" TextColor="{DynamicResource Muted}" />
+            </CollectionView.EmptyView>
+          </CollectionView>
+          <HorizontalStackLayout Grid.Row="2" HorizontalOptions="End" Spacing="8">
+            <Button x:Name="HighlightClusterFileButton" Text="Highlight on map" Clicked="OnHighlightClusterFile" IsEnabled="False" BackgroundColor="{DynamicResource ActionButton}" />
+            <Button Text="Close" Clicked="OnCloseClusterFiles" />
+          </HorizontalStackLayout>
         </Grid>
       </Border>
     </Grid>
 
-    <Grid x:Name="DiagnosticsOverlay" IsVisible="False" BackgroundColor="{DynamicResource Overlay}" Padding="20" ZIndex="90">
-      <Border Style="{StaticResource Card}" WidthRequest="900" MaximumHeightRequest="960" HorizontalOptions="Center" VerticalOptions="Center" Stroke="{DynamicResource ModalLine}" Background="{DynamicResource ModalSurface}" Padding="24">
+    <Grid x:Name="DiagnosticsOverlay" IsVisible="False" BackgroundColor="{DynamicResource Overlay}" Padding="24" ZIndex="90">
+      <Border Style="{StaticResource Card}" WidthRequest="840" MaximumHeightRequest="880" HorizontalOptions="Center" VerticalOptions="Center" Stroke="{DynamicResource ModalLine}" Background="{DynamicResource ModalSurface}" Padding="24">
         <Grid RowDefinitions="Auto,*,Auto" RowSpacing="12">
-          <VerticalStackLayout Spacing="9">
+          <VerticalStackLayout Spacing="8">
             <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="16">
-              <Label Text="PERFORMANCE DETAILS" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
-              <VerticalStackLayout Grid.Column="1" Spacing="1" HorizontalOptions="End"><Label Text="ELAPSED" Style="{StaticResource Caption}" HorizontalTextAlignment="End" /><Label x:Name="DiagnosticsElapsed" Text="00:00:00" FontSize="16" FontFamily="OpenSansSemibold" HorizontalTextAlignment="End" /></VerticalStackLayout>
-              <Grid Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="10"><Label x:Name="DiagnosticsTitle" Text="Waiting for job telemetry" FontSize="23" FontAttributes="Bold" /><ActivityIndicator x:Name="DiagnosticsBusy" Grid.Column="1" Color="{DynamicResource Accent}" VerticalOptions="Center" /></Grid>
+              <Label Text="OPERATION DETAILS" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
+              <VerticalStackLayout Grid.Column="1" Spacing="1" HorizontalOptions="End">
+                <Label Text="ELAPSED" Style="{StaticResource Caption}" HorizontalTextAlignment="End" />
+                <Label x:Name="DiagnosticsElapsed" Text="00:00:00" FontSize="16" FontFamily="OpenSansSemibold" HorizontalTextAlignment="End" />
+              </VerticalStackLayout>
+              <Grid Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                <Label x:Name="DiagnosticsTitle" Text="Waiting for activity" FontSize="22" FontAttributes="Bold" />
+                <ActivityIndicator x:Name="DiagnosticsBusy" Grid.Column="1" Color="{DynamicResource Accent}" VerticalOptions="Center" />
+              </Grid>
             </Grid>
             <ProgressBar x:Name="DiagnosticsProgress" ProgressColor="{DynamicResource Accent}" BackgroundColor="{DynamicResource Track}" />
             <Label x:Name="DiagnosticsCount" FontSize="12" TextColor="{DynamicResource Muted}" />
           </VerticalStackLayout>
-          <ScrollView Grid.Row="1"><Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="12" RowSpacing="12">
-            <Border Grid.ColumnSpan="2" Style="{StaticResource Card}" Padding="14"><VerticalStackLayout Spacing="9">
-              <Label Text="COMPRESSION" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
-              <Grid ColumnDefinitions="130,*,130,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="12">
-                <Label Text="Status" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="CompressionDetailStatus" Grid.Column="1" Grid.ColumnSpan="3" Text="Not configured" FontSize="11" />
-                <Label Grid.Row="1" Text="Current file" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="CompressionDetailCurrent" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="3" Text="—" FontSize="11" LineBreakMode="MiddleTruncation" MaxLines="1" />
-                <Label Grid.Row="2" Text="Waiting" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="CompressionDetailWaiting" Grid.Row="2" Grid.Column="1" Text="0 files · 0 B" FontSize="11" />
-                <Label Grid.Row="2" Grid.Column="2" Text="Processed" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="CompressionDetailProcessed" Grid.Row="2" Grid.Column="3" Text="0 / 0 files" FontSize="11" HorizontalTextAlignment="End" />
-                <Label Grid.Row="3" Text="Queued input" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="CompressionDetailQueuedBytes" Grid.Row="3" Grid.Column="1" Text="0 B" FontSize="11" />
-                <Label Grid.Row="3" Grid.Column="2" Text="Processed input" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="CompressionDetailProcessedBytes" Grid.Row="3" Grid.Column="3" Text="0 B" FontSize="11" HorizontalTextAlignment="End" />
-                <Label Grid.Row="4" Text="Changed" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="CompressionDetailChanged" Grid.Row="4" Grid.Column="1" Text="0 files" FontSize="11" />
-                <Label Grid.Row="4" Grid.Column="2" Text="Skipped / unable to change" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="CompressionDetailSkippedFailed" Grid.Row="4" Grid.Column="3" Text="0 / 0 files" FontSize="11" HorizontalTextAlignment="End" />
-              </Grid>
-              <Grid ColumnDefinitions="130,*" ColumnSpacing="12"><Label Text="Storage change" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="CompressionDetailSaved" Grid.Column="1" Text="0 B saved" FontSize="11" /></Grid>
-            </VerticalStackLayout></Border>
-            <Border Grid.Row="1" Style="{StaticResource Card}" Padding="14"><VerticalStackLayout Spacing="9">
-              <Label Text="PROCESS" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
-              <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="12">
-                <Label Text="Logical processors" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="DiagnosticsProcessors" Grid.Column="1" Text="—" FontSize="11" HorizontalTextAlignment="End" />
-                <Label Grid.Row="1" Text="Process threads" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="DiagnosticsThreads" Grid.Row="1" Grid.Column="1" Text="—" FontSize="11" HorizontalTextAlignment="End" />
-                <Label Grid.Row="2" Text="CPU time / limit" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="DiagnosticsCpu" Grid.Row="2" Grid.Column="1" Text="—" FontSize="11" HorizontalTextAlignment="End" />
-                <Label Grid.Row="3" Text="Memory in use" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="DiagnosticsMemory" Grid.Row="3" Grid.Column="1" Text="—" FontSize="11" HorizontalTextAlignment="End" />
-              </Grid>
-            </VerticalStackLayout></Border>
-            <Border Grid.Row="1" Grid.Column="1" Style="{StaticResource Card}" Padding="14"><VerticalStackLayout Spacing="9">
-              <Label Text="JOB TOTALS" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
-              <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="12">
-                <Label Text="Moves planned" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="DiagnosticsPlanned" Grid.Column="1" Text="0" FontSize="11" HorizontalTextAlignment="End" />
-                <Label Grid.Row="1" Text="Moves completed" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="DiagnosticsCompleted" Grid.Row="1" Grid.Column="1" Text="0" FontSize="11" HorizontalTextAlignment="End" />
-                <Label Grid.Row="2" Text="Unable to move" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="DiagnosticsFailed" Grid.Row="2" Grid.Column="1" Text="0" FontSize="11" HorizontalTextAlignment="End" />
-                <Label Grid.Row="3" Text="Data relocated" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="DiagnosticsRelocated" Grid.Row="3" Grid.Column="1" Text="0 B" FontSize="11" HorizontalTextAlignment="End" />
-              </Grid>
-            </VerticalStackLayout></Border>
-            <Border Grid.Row="2" Style="{StaticResource Card}" Padding="14"><VerticalStackLayout Spacing="9">
-              <Label Text="FILESYSTEM SCAN" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
-              <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="12">
-                <Label Text="Status" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ScanStatus" Grid.Column="1" Text="Not started" FontSize="11" HorizontalTextAlignment="End" />
-                <Label Grid.Row="1" Text="Progress" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ScanProgress" Grid.Row="1" Grid.Column="1" Text="—" FontSize="11" HorizontalTextAlignment="End" />
-                <Label Grid.Row="2" Text="Throughput" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ScanRate" Grid.Row="2" Grid.Column="1" Text="—" FontSize="11" HorizontalTextAlignment="End" />
-                <Label Grid.Row="3" Text="Workers" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ScanWorkers" Grid.Row="3" Grid.Column="1" Text="—" FontSize="11" HorizontalTextAlignment="End" />
-                <Label Grid.Row="4" Text="Requests" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ScanRequests" Grid.Row="4" Grid.Column="1" Text="—" FontSize="11" HorizontalTextAlignment="End" />
-              </Grid>
-            </VerticalStackLayout></Border>
-            <Border Grid.Row="2" Grid.Column="1" Style="{StaticResource Card}" Padding="14"><VerticalStackLayout Spacing="9">
-              <Label Text="EXECUTION PLAN" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
-              <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="12">
-                <Label Text="Status" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="PlanningStatus" Grid.Column="1" Text="Not started" FontSize="11" HorizontalTextAlignment="End" />
-                <Label Grid.Row="1" Text="Progress" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="PlanningProgress" Grid.Row="1" Grid.Column="1" Text="—" FontSize="11" HorizontalTextAlignment="End" />
-                <Label Grid.Row="2" Text="Throughput" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="PlanningRate" Grid.Row="2" Grid.Column="1" Text="—" FontSize="11" HorizontalTextAlignment="End" />
-                <Label Grid.Row="3" Text="Workers" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="PlanningWorkers" Grid.Row="3" Grid.Column="1" Text="—" FontSize="11" HorizontalTextAlignment="End" />
-                <Label Grid.Row="4" Text="Requests" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="PlanningRequests" Grid.Row="4" Grid.Column="1" Text="—" FontSize="11" HorizontalTextAlignment="End" />
-              </Grid>
-            </VerticalStackLayout></Border>
-            <Border Grid.Row="3" Grid.ColumnSpan="2" Style="{StaticResource Card}" Padding="14"><VerticalStackLayout Spacing="9">
-              <Label Text="RELOCATION" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
-              <Grid ColumnDefinitions="130,*,130,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="12">
-                <Label Text="Status" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ExecutionStatus" Grid.Column="1" Text="Not started" FontSize="11" />
-                <Label Grid.Column="2" Text="Progress" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ExecutionProgress" Grid.Column="3" Text="—" FontSize="11" HorizontalTextAlignment="End" />
-                <Label Grid.Row="1" Text="Data rate" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ExecutionRate" Grid.Row="1" Grid.Column="1" Text="—" FontSize="11" />
-                <Label Grid.Row="1" Grid.Column="2" Text="Workers" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ExecutionWorkers" Grid.Row="1" Grid.Column="3" Text="—" FontSize="11" HorizontalTextAlignment="End" />
-                <Label Grid.Row="2" Text="Data processed" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ExecutionBytes" Grid.Row="2" Grid.Column="1" Text="—" FontSize="11" />
-                <Label Grid.Row="2" Grid.Column="2" Text="Requests" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ExecutionRequests" Grid.Row="2" Grid.Column="3" Text="—" FontSize="11" HorizontalTextAlignment="End" />
-              </Grid>
-            </VerticalStackLayout></Border>
-          </Grid></ScrollView>
-          <HorizontalStackLayout Grid.Row="2" HorizontalOptions="End" Spacing="8"><Button x:Name="DiagnosticsPause" Text="Pause" Clicked="OnPause" /><Button x:Name="DiagnosticsCancel" Text="Cancel job" Clicked="OnCancel" /><Button Text="Close details" Clicked="OnClosePerformanceDetails" /></HorizontalStackLayout>
-        </Grid>
-      </Border>
-    </Grid>
+          <ScrollView Grid.Row="1">
+            <VerticalStackLayout Spacing="12">
+              <Border x:Name="CompressionDetailsCard" IsVisible="False" Style="{StaticResource Card}" Padding="14">
+                <VerticalStackLayout Spacing="8">
+                  <Label Text="COMPRESSION" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
+                  <Grid ColumnDefinitions="120,*,120,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="12">
+                    <Label Text="Status" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="CompressionDetailStatus" Grid.Column="1" Grid.ColumnSpan="3" Text="Not configured" FontSize="11" />
+                    <Label Grid.Row="1" Text="Current file" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="CompressionDetailCurrent" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="3" Text="—" FontSize="11" LineBreakMode="MiddleTruncation" MaxLines="1" />
+                    <Label Grid.Row="2" Text="Waiting" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="CompressionDetailWaiting" Grid.Row="2" Grid.Column="1" Text="0 files · 0 B" FontSize="11" />
+                    <Label Grid.Row="2" Grid.Column="2" Text="Processed" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="CompressionDetailProcessed" Grid.Row="2" Grid.Column="3" Text="0 / 0 files" FontSize="11" HorizontalTextAlignment="End" />
+                    <Label Grid.Row="3" Text="Queued input" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="CompressionDetailQueuedBytes" Grid.Row="3" Grid.Column="1" Text="0 B" FontSize="11" />
+                    <Label Grid.Row="3" Grid.Column="2" Text="Processed input" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="CompressionDetailProcessedBytes" Grid.Row="3" Grid.Column="3" Text="0 B" FontSize="11" HorizontalTextAlignment="End" />
+                    <Label Grid.Row="4" Text="Changed" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="CompressionDetailChanged" Grid.Row="4" Grid.Column="1" Text="0 files" FontSize="11" />
+                    <Label Grid.Row="4" Grid.Column="2" Text="Skipped / failed" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="CompressionDetailSkippedFailed" Grid.Row="4" Grid.Column="3" Text="0 / 0 files" FontSize="11" HorizontalTextAlignment="End" />
+                  </Grid>
+                  <Grid ColumnDefinitions="120,*" ColumnSpacing="12"><Label Text="Storage change" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="CompressionDetailSaved" Grid.Column="1" Text="0 B saved" FontSize="11" /></Grid>
+                </VerticalStackLayout>
+              </Border>
 
-    <Grid x:Name="ReportOverlay" IsVisible="False" BackgroundColor="{DynamicResource Overlay}" Padding="20" ZIndex="120">
-      <Border Style="{StaticResource Card}" WidthRequest="820" MaximumHeightRequest="900" HorizontalOptions="Center" VerticalOptions="Center" Stroke="{DynamicResource ModalLine}" Background="{DynamicResource ModalSurface}" Padding="24">
-        <Grid RowDefinitions="Auto,*,Auto" RowSpacing="16">
-          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
-            <VerticalStackLayout Spacing="7">
-              <HorizontalStackLayout Spacing="10">
-                <Label Text="JOB REPORT" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" VerticalOptions="Center" />
-                <Border x:Name="ReportStateBadge" StrokeShape="RoundRectangle 10" Padding="10,3" VerticalOptions="Center"><Label x:Name="ReportStateText" FontSize="10" FontFamily="OpenSansSemibold" CharacterSpacing="1" /></Border>
-              </HorizontalStackLayout>
-              <Label x:Name="ReportTitle" FontSize="23" FontAttributes="Bold" />
-              <Label x:Name="ReportMessage" FontSize="12" TextColor="{DynamicResource Muted}" LineHeight="1.3" />
+              <Grid ColumnDefinitions="*,*" ColumnSpacing="12" RowDefinitions="Auto,Auto" RowSpacing="12">
+                <Border Style="{StaticResource Card}" Padding="14">
+                  <VerticalStackLayout Spacing="8">
+                    <Label Text="JOB TOTALS" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
+                    <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="12">
+                      <Label Text="Moves planned" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="DiagnosticsPlanned" Grid.Column="1" Text="0" FontSize="11" HorizontalTextAlignment="End" />
+                      <Label Grid.Row="1" Text="Moves completed" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="DiagnosticsCompleted" Grid.Row="1" Grid.Column="1" Text="0" FontSize="11" HorizontalTextAlignment="End" />
+                      <Label Grid.Row="2" Text="Unable to move" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="DiagnosticsFailed" Grid.Row="2" Grid.Column="1" Text="0" FontSize="11" HorizontalTextAlignment="End" />
+                      <Label Grid.Row="3" Text="Data moved" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="DiagnosticsRelocated" Grid.Row="3" Grid.Column="1" Text="0 B" FontSize="11" HorizontalTextAlignment="End" />
+                    </Grid>
+                  </VerticalStackLayout>
+                </Border>
+                <Border Grid.Column="1" Style="{StaticResource Card}" Padding="14">
+                  <VerticalStackLayout Spacing="8">
+                    <Label Text="RELOCATION" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
+                    <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="12">
+                      <Label Text="Status" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ExecutionStatus" Grid.Column="1" Text="Not started" FontSize="11" HorizontalTextAlignment="End" />
+                      <Label Grid.Row="1" Text="Progress" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ExecutionProgress" Grid.Row="1" Grid.Column="1" Text="—" FontSize="11" HorizontalTextAlignment="End" />
+                      <Label Grid.Row="2" Text="Data rate" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ExecutionRate" Grid.Row="2" Grid.Column="1" Text="—" FontSize="11" HorizontalTextAlignment="End" />
+                      <Label Grid.Row="3" Text="Data processed" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ExecutionBytes" Grid.Row="3" Grid.Column="1" Text="—" FontSize="11" HorizontalTextAlignment="End" />
+                    </Grid>
+                  </VerticalStackLayout>
+                </Border>
+                <Border Grid.Row="1" Style="{StaticResource Card}" Padding="14">
+                  <VerticalStackLayout Spacing="8">
+                    <Label Text="FILESYSTEM SCAN" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
+                    <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="12">
+                      <Label Text="Status" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ScanStatus" Grid.Column="1" Text="Not started" FontSize="11" HorizontalTextAlignment="End" />
+                      <Label Grid.Row="1" Text="Progress" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ScanProgress" Grid.Row="1" Grid.Column="1" Text="—" FontSize="11" HorizontalTextAlignment="End" />
+                      <Label Grid.Row="2" Text="Throughput" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ScanRate" Grid.Row="2" Grid.Column="1" Text="—" FontSize="11" HorizontalTextAlignment="End" />
+                    </Grid>
+                  </VerticalStackLayout>
+                </Border>
+                <Border Grid.Row="1" Grid.Column="1" Style="{StaticResource Card}" Padding="14">
+                  <VerticalStackLayout Spacing="8">
+                    <Label Text="EXECUTION PLAN" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
+                    <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="12">
+                      <Label Text="Status" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="PlanningStatus" Grid.Column="1" Text="Not started" FontSize="11" HorizontalTextAlignment="End" />
+                      <Label Grid.Row="1" Text="Progress" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="PlanningProgress" Grid.Row="1" Grid.Column="1" Text="—" FontSize="11" HorizontalTextAlignment="End" />
+                      <Label Grid.Row="2" Text="Throughput" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="PlanningRate" Grid.Row="2" Grid.Column="1" Text="—" FontSize="11" HorizontalTextAlignment="End" />
+                    </Grid>
+                  </VerticalStackLayout>
+                </Border>
+              </Grid>
+
+              <Button x:Name="SystemMetricsToggle" Text="Show system &amp; worker metrics" Clicked="OnToggleSystemMetrics" BackgroundColor="Transparent" TextColor="{DynamicResource Accent}" HorizontalOptions="Start" Padding="0,2" MinimumHeightRequest="28" FontSize="11" />
+              <Grid x:Name="SystemMetricsPanel" IsVisible="False" ColumnDefinitions="*,*" ColumnSpacing="12">
+                <Border Style="{StaticResource Card}" Padding="14">
+                  <VerticalStackLayout Spacing="8">
+                    <Label Text="PROCESS" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
+                    <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="12">
+                      <Label Text="Logical processors" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="DiagnosticsProcessors" Grid.Column="1" Text="—" FontSize="11" HorizontalTextAlignment="End" />
+                      <Label Grid.Row="1" Text="Process threads" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="DiagnosticsThreads" Grid.Row="1" Grid.Column="1" Text="—" FontSize="11" HorizontalTextAlignment="End" />
+                      <Label Grid.Row="2" Text="CPU time / limit" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="DiagnosticsCpu" Grid.Row="2" Grid.Column="1" Text="—" FontSize="11" HorizontalTextAlignment="End" />
+                      <Label Grid.Row="3" Text="Memory in use" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="DiagnosticsMemory" Grid.Row="3" Grid.Column="1" Text="—" FontSize="11" HorizontalTextAlignment="End" />
+                    </Grid>
+                  </VerticalStackLayout>
+                </Border>
+                <Border Grid.Column="1" Style="{StaticResource Card}" Padding="14">
+                  <VerticalStackLayout Spacing="8">
+                    <Label Text="WORKERS &amp; I/O" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
+                    <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="5" ColumnSpacing="12">
+                      <Label Text="Scan workers" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ScanWorkers" Grid.Column="1" Text="—" FontSize="11" HorizontalTextAlignment="End" />
+                      <Label Grid.Row="1" Text="Scan requests" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ScanRequests" Grid.Row="1" Grid.Column="1" Text="—" FontSize="11" HorizontalTextAlignment="End" />
+                      <Label Grid.Row="2" Text="Planner workers" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="PlanningWorkers" Grid.Row="2" Grid.Column="1" Text="—" FontSize="11" HorizontalTextAlignment="End" />
+                      <Label Grid.Row="3" Text="Planner requests" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="PlanningRequests" Grid.Row="3" Grid.Column="1" Text="—" FontSize="11" HorizontalTextAlignment="End" />
+                      <Label Grid.Row="4" Text="Move workers" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ExecutionWorkers" Grid.Row="4" Grid.Column="1" Text="—" FontSize="11" HorizontalTextAlignment="End" />
+                      <Label Grid.Row="5" Text="Move requests" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ExecutionRequests" Grid.Row="5" Grid.Column="1" Text="—" FontSize="11" HorizontalTextAlignment="End" />
+                    </Grid>
+                  </VerticalStackLayout>
+                </Border>
+              </Grid>
             </VerticalStackLayout>
-            <VerticalStackLayout Grid.Column="1" Spacing="1" HorizontalOptions="End"><Label Text="ELAPSED" Style="{StaticResource Caption}" HorizontalTextAlignment="End" /><Label x:Name="ReportElapsed" FontSize="16" FontFamily="OpenSansSemibold" HorizontalTextAlignment="End" /></VerticalStackLayout>
-          </Grid>
-          <ScrollView Grid.Row="1"><VerticalStackLayout Spacing="12">
-            <Grid ColumnDefinitions="*,*,*,*" ColumnSpacing="12">
-              <Border Style="{StaticResource Card}" Padding="14"><VerticalStackLayout Spacing="4"><Label Text="FRAGMENTED STREAMS" Style="{StaticResource Caption}" FontSize="9" /><Label x:Name="ReportFragmented" FontSize="20" FontFamily="OpenSansSemibold" /><Label x:Name="ReportFragmentedDelta" FontSize="10" TextColor="{DynamicResource Muted}" /></VerticalStackLayout></Border>
-              <Border Grid.Column="1" Style="{StaticResource Card}" Padding="14"><VerticalStackLayout Spacing="4"><Label Text="COMPLETED MOVES" Style="{StaticResource Caption}" FontSize="9" /><Label x:Name="ReportCompletedHero" FontSize="20" FontFamily="OpenSansSemibold" /><Label x:Name="ReportCompletedSub" FontSize="10" TextColor="{DynamicResource Muted}" /></VerticalStackLayout></Border>
-              <Border Grid.Column="2" Style="{StaticResource Card}" Padding="14"><VerticalStackLayout Spacing="4"><Label Text="DATA RELOCATED" Style="{StaticResource Caption}" FontSize="9" /><Label x:Name="ReportRelocatedHero" FontSize="20" FontFamily="OpenSansSemibold" /><Label Text="Verified and committed" FontSize="10" TextColor="{DynamicResource Muted}" /></VerticalStackLayout></Border>
-              <Border Grid.Column="3" Style="{StaticResource Card}" Padding="14"><VerticalStackLayout Spacing="4"><Label Text="STORAGE CHANGE" Style="{StaticResource Caption}" FontSize="9" /><Label x:Name="ReportSavedHero" FontSize="20" FontFamily="OpenSansSemibold" /><Label Text="From compression" FontSize="10" TextColor="{DynamicResource Muted}" /></VerticalStackLayout></Border>
-            </Grid>
-            <Border x:Name="ReportLayoutCard" Style="{StaticResource Card}" Padding="14" IsVisible="False"><VerticalStackLayout Spacing="9">
-              <Label Text="VOLUME LAYOUT" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
-              <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,96" ColumnSpacing="12" RowSpacing="5">
-                <Label Text="Before" FontSize="10" TextColor="{DynamicResource Muted}" /><Label Grid.Column="1" Text="After" FontSize="10" TextColor="{DynamicResource Muted}" />
-                <GraphicsView x:Name="ReportMapBefore" Grid.Row="1" /><GraphicsView x:Name="ReportMapAfter" Grid.Row="1" Grid.Column="1" />
-              </Grid>
-            </VerticalStackLayout></Border>
-            <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
-              <Border Style="{StaticResource Card}" Padding="14"><VerticalStackLayout Spacing="9">
-                <Label Text="MOVES" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
-                <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="12">
-                  <Label Text="Planned" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportPlanned" Grid.Column="1" FontSize="11" HorizontalTextAlignment="End" />
-                  <Label Grid.Row="1" Text="Attempted" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportAttempted" Grid.Row="1" Grid.Column="1" FontSize="11" HorizontalTextAlignment="End" />
-                  <Label Grid.Row="2" Text="Verified individually" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportVerified" Grid.Row="2" Grid.Column="1" FontSize="11" HorizontalTextAlignment="End" />
-                  <Label Grid.Row="3" Text="Unable to move" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportFailed" Grid.Row="3" Grid.Column="1" FontSize="11" HorizontalTextAlignment="End" />
-                </Grid>
-              </VerticalStackLayout></Border>
-              <Border Grid.Column="1" Style="{StaticResource Card}" Padding="14"><VerticalStackLayout Spacing="9">
-                <Label Text="STREAMS" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
-                <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="12">
-                  <Label Text="Considered" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportConsidered" Grid.Column="1" FontSize="11" HorizontalTextAlignment="End" />
-                  <Label Grid.Row="1" Text="Constrained" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportConstrained" Grid.Row="1" Grid.Column="1" FontSize="11" HorizontalTextAlignment="End" />
-                  <Label Grid.Row="2" Text="Fragmented before" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportFragmentedBefore" Grid.Row="2" Grid.Column="1" FontSize="11" HorizontalTextAlignment="End" />
-                  <Label Grid.Row="3" Text="Fragmented after" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportFragmentedAfter" Grid.Row="3" Grid.Column="1" FontSize="11" HorizontalTextAlignment="End" />
-                </Grid>
-              </VerticalStackLayout></Border>
-            </Grid>
-            <Border Style="{StaticResource Card}" Padding="14"><VerticalStackLayout Spacing="9">
-              <Label Text="COMPRESSION" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
-              <Grid ColumnDefinitions="130,*,130,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="12">
-                <Label Text="Changed" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportCompressionChanged" Grid.Column="1" FontSize="11" />
-                <Label Grid.Column="2" Text="Skipped" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportCompressionSkipped" Grid.Column="3" FontSize="11" HorizontalTextAlignment="End" />
-                <Label Grid.Row="1" Text="Storage change" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportCompressionSaved" Grid.Row="1" Grid.Column="1" FontSize="11" />
-                <Label Grid.Row="1" Grid.Column="2" Text="Unable to change" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportCompressionFailed" Grid.Row="1" Grid.Column="3" FontSize="11" HorizontalTextAlignment="End" />
-                <Label Grid.Row="2" Text="Inventory" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportCompressedInventory" Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="3" FontSize="11" />
-              </Grid>
-              <Label Text="Files that could not change keep their data unaffected." FontSize="10" TextColor="{DynamicResource SubtleText}" />
-            </VerticalStackLayout></Border>
-          </VerticalStackLayout></ScrollView>
-          <HorizontalStackLayout Grid.Row="2" HorizontalOptions="End" Spacing="8"><Button Text="Export report" Clicked="OnExportCompletionReport" /><Button Text="Close" Clicked="OnCloseCompletionReport" BackgroundColor="{DynamicResource ActionButton}" /></HorizontalStackLayout>
+          </ScrollView>
+          <HorizontalStackLayout Grid.Row="2" HorizontalOptions="End" Spacing="8">
+            <Button x:Name="DiagnosticsPause" Text="Pause" Clicked="OnPause" />
+            <Button x:Name="DiagnosticsCancel" Text="Cancel job" Clicked="OnCancel" BackgroundColor="{DynamicResource DangerSurface}" TextColor="{DynamicResource DangerText}" />
+            <Button Text="Close" Clicked="OnClosePerformanceDetails" BackgroundColor="{DynamicResource ActionButton}" />
+          </HorizontalStackLayout>
         </Grid>
       </Border>
     </Grid>
 
-    <Grid x:Name="AlgorithmOverlay" IsVisible="False" BackgroundColor="{DynamicResource Overlay}" Padding="60" ZIndex="100">
-      <Border Style="{StaticResource Card}" WidthRequest="780" MaximumHeightRequest="790" HorizontalOptions="Center" VerticalOptions="Fill" Stroke="{DynamicResource ModalLine}" Background="{DynamicResource ModalSurface}" Padding="22">
+    <Grid x:Name="ReportOverlay" IsVisible="False" BackgroundColor="{DynamicResource Overlay}" Padding="24" ZIndex="120">
+      <Border Style="{StaticResource Card}" WidthRequest="800" MaximumHeightRequest="880" HorizontalOptions="Center" VerticalOptions="Center" Stroke="{DynamicResource ModalLine}" Background="{DynamicResource ModalSurface}" Padding="24">
         <Grid RowDefinitions="Auto,*,Auto" RowSpacing="14">
-          <VerticalStackLayout Spacing="6"><Label Text="CHOOSE OPTIMIZATION METHOD" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" /><Label Text="What should this operation do?" FontSize="24" FontAttributes="Bold" /><Label Text="Methods are ordered by general usefulness. Specialized and potentially high-write operations appear lower." FontSize="11" TextColor="{DynamicResource Muted}" /></VerticalStackLayout>
-          <CollectionView x:Name="PolicyList" Grid.Row="1" SelectionMode="Single" SelectionChanged="OnPolicySelected"><CollectionView.ItemTemplate><DataTemplate><Border Stroke="{DynamicResource OptionStroke}" Background="{DynamicResource OptionSurface}" StrokeShape="RoundRectangle 10" Padding="13" Margin="0,0,0,8"><Grid ColumnDefinitions="48,*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="12"><Border Grid.RowSpan="2" WidthRequest="38" HeightRequest="38" Background="{DynamicResource OptionIconSurface}" Stroke="{DynamicResource OptionIconStroke}" StrokeShape="RoundRectangle 19" VerticalOptions="Center"><Label Text="{Binding Icon}" FontSize="19" TextColor="{DynamicResource Accent}" HorizontalOptions="Center" VerticalOptions="Center" /></Border><Label Grid.Column="1" Text="{Binding Name}" FontFamily="OpenSansSemibold" FontSize="13" /><Label Grid.Row="1" Grid.Column="1" Text="{Binding Description}" FontSize="10" TextColor="{DynamicResource Muted}" LineHeight="1.25" /><Label Grid.Column="2" Grid.RowSpan="2" Text="›" FontSize="24" TextColor="{DynamicResource Chevron}" VerticalOptions="Center" /></Grid></Border></DataTemplate></CollectionView.ItemTemplate></CollectionView>
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+            <VerticalStackLayout Spacing="6">
+              <HorizontalStackLayout Spacing="10">
+                <Label Text="JOB SUMMARY" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" VerticalOptions="Center" />
+                <Border x:Name="ReportStateBadge" StrokeShape="RoundRectangle 10" Padding="10,3" VerticalOptions="Center">
+                  <Label x:Name="ReportStateText" FontSize="10" FontFamily="OpenSansSemibold" CharacterSpacing="1" />
+                </Border>
+              </HorizontalStackLayout>
+              <Label x:Name="ReportTitle" FontSize="22" FontAttributes="Bold" />
+              <Label x:Name="ReportMessage" FontSize="12" TextColor="{DynamicResource Muted}" LineHeight="1.3" />
+              <Label x:Name="ReportSnapshots" FontSize="11" TextColor="{DynamicResource SubtleText}" IsVisible="False" />
+            </VerticalStackLayout>
+            <VerticalStackLayout Grid.Column="1" Spacing="1" HorizontalOptions="End">
+              <Label Text="ELAPSED" Style="{StaticResource Caption}" HorizontalTextAlignment="End" />
+              <Label x:Name="ReportElapsed" FontSize="16" FontFamily="OpenSansSemibold" HorizontalTextAlignment="End" />
+            </VerticalStackLayout>
+          </Grid>
+          <ScrollView Grid.Row="1">
+            <VerticalStackLayout Spacing="12">
+              <Grid x:Name="ReportHeroGrid" ColumnDefinitions="*,*,*" ColumnSpacing="12">
+                <Border Style="{StaticResource Card}" Padding="14"><VerticalStackLayout Spacing="4"><Label Text="FRAGMENTED FILES" Style="{StaticResource Caption}" FontSize="9" /><Label x:Name="ReportFragmented" FontSize="19" FontFamily="OpenSansSemibold" /><Label x:Name="ReportFragmentedDelta" FontSize="10" TextColor="{DynamicResource Muted}" /></VerticalStackLayout></Border>
+                <Border Grid.Column="1" Style="{StaticResource Card}" Padding="14"><VerticalStackLayout Spacing="4"><Label Text="MOVES COMPLETED" Style="{StaticResource Caption}" FontSize="9" /><Label x:Name="ReportCompletedHero" FontSize="19" FontFamily="OpenSansSemibold" /><Label x:Name="ReportCompletedSub" FontSize="10" TextColor="{DynamicResource Muted}" /></VerticalStackLayout></Border>
+                <Border Grid.Column="2" Style="{StaticResource Card}" Padding="14"><VerticalStackLayout Spacing="4"><Label Text="DATA MOVED" Style="{StaticResource Caption}" FontSize="9" /><Label x:Name="ReportRelocatedHero" FontSize="19" FontFamily="OpenSansSemibold" /><Label Text="Relocated safely" FontSize="10" TextColor="{DynamicResource Muted}" /></VerticalStackLayout></Border>
+                <Border x:Name="ReportSavedCard" Grid.Column="3" IsVisible="False" Style="{StaticResource Card}" Padding="14"><VerticalStackLayout Spacing="4"><Label Text="STORAGE SAVED" Style="{StaticResource Caption}" FontSize="9" /><Label x:Name="ReportSavedHero" FontSize="19" FontFamily="OpenSansSemibold" /><Label Text="From compression" FontSize="10" TextColor="{DynamicResource Muted}" /></VerticalStackLayout></Border>
+              </Grid>
+
+              <Border x:Name="ReportLayoutCard" Style="{StaticResource Card}" Padding="14" IsVisible="False">
+                <VerticalStackLayout Spacing="8">
+                  <Label Text="DRIVE LAYOUT" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
+                  <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,96" ColumnSpacing="12" RowSpacing="5">
+                    <Label Text="Before" FontSize="10" TextColor="{DynamicResource Muted}" />
+                    <Label Grid.Column="1" Text="After" FontSize="10" TextColor="{DynamicResource Muted}" />
+                    <GraphicsView x:Name="ReportMapBefore" Grid.Row="1" />
+                    <GraphicsView x:Name="ReportMapAfter" Grid.Row="1" Grid.Column="1" />
+                  </Grid>
+                </VerticalStackLayout>
+              </Border>
+
+              <Button x:Name="ReportDetailsToggle" Text="Show details" Clicked="OnToggleReportDetails" BackgroundColor="Transparent" TextColor="{DynamicResource Accent}" HorizontalOptions="Start" Padding="0,2" MinimumHeightRequest="28" FontSize="11" />
+              <VerticalStackLayout x:Name="ReportDetailsPanel" IsVisible="False" Spacing="12">
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+                  <Border Style="{StaticResource Card}" Padding="14">
+                    <VerticalStackLayout Spacing="8">
+                      <Label Text="MOVES" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
+                      <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="12">
+                        <Label Text="Planned" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportPlanned" Grid.Column="1" FontSize="11" HorizontalTextAlignment="End" />
+                        <Label Grid.Row="1" Text="Attempted" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportAttempted" Grid.Row="1" Grid.Column="1" FontSize="11" HorizontalTextAlignment="End" />
+                        <Label Grid.Row="2" Text="Verified individually" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportVerified" Grid.Row="2" Grid.Column="1" FontSize="11" HorizontalTextAlignment="End" />
+                        <Label Grid.Row="3" Text="Unable to move" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportFailed" Grid.Row="3" Grid.Column="1" FontSize="11" HorizontalTextAlignment="End" />
+                      </Grid>
+                    </VerticalStackLayout>
+                  </Border>
+                  <Border Grid.Column="1" Style="{StaticResource Card}" Padding="14">
+                    <VerticalStackLayout Spacing="8">
+                      <Label Text="FILES" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
+                      <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="12">
+                        <Label Text="Considered" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportConsidered" Grid.Column="1" FontSize="11" HorizontalTextAlignment="End" />
+                        <Label Grid.Row="1" Text="Constrained" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportConstrained" Grid.Row="1" Grid.Column="1" FontSize="11" HorizontalTextAlignment="End" />
+                        <Label Grid.Row="2" Text="Fragmented before" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportFragmentedBefore" Grid.Row="2" Grid.Column="1" FontSize="11" HorizontalTextAlignment="End" />
+                        <Label Grid.Row="3" Text="Fragmented after" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportFragmentedAfter" Grid.Row="3" Grid.Column="1" FontSize="11" HorizontalTextAlignment="End" />
+                      </Grid>
+                    </VerticalStackLayout>
+                  </Border>
+                </Grid>
+                <Border x:Name="ReportCompressionCard" IsVisible="False" Style="{StaticResource Card}" Padding="14">
+                  <VerticalStackLayout Spacing="8">
+                    <Label Text="COMPRESSION" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
+                    <Grid ColumnDefinitions="130,*,130,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="12">
+                      <Label Text="Changed" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportCompressionChanged" Grid.Column="1" FontSize="11" />
+                      <Label Grid.Column="2" Text="Skipped" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportCompressionSkipped" Grid.Column="3" FontSize="11" HorizontalTextAlignment="End" />
+                      <Label Grid.Row="1" Text="Storage change" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportCompressionSaved" Grid.Row="1" Grid.Column="1" FontSize="11" />
+                      <Label Grid.Row="1" Grid.Column="2" Text="Unable to change" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportCompressionFailed" Grid.Row="1" Grid.Column="3" FontSize="11" HorizontalTextAlignment="End" />
+                      <Label Grid.Row="2" Text="Inventory" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportCompressedInventory" Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="3" FontSize="11" />
+                    </Grid>
+                    <Label Text="Files that could not change keep their data unaffected." FontSize="10" TextColor="{DynamicResource SubtleText}" />
+                  </VerticalStackLayout>
+                </Border>
+              </VerticalStackLayout>
+            </VerticalStackLayout>
+          </ScrollView>
+          <HorizontalStackLayout Grid.Row="2" HorizontalOptions="End" Spacing="8">
+            <Button Text="Export report" Clicked="OnExportCompletionReport" />
+            <Button Text="Close" Clicked="OnCloseCompletionReport" BackgroundColor="{DynamicResource ActionButton}" />
+          </HorizontalStackLayout>
+        </Grid>
+      </Border>
+    </Grid>
+
+    <Grid x:Name="AlgorithmOverlay" IsVisible="False" BackgroundColor="{DynamicResource Overlay}" Padding="50" ZIndex="100">
+      <Border Style="{StaticResource Card}" WidthRequest="760" MaximumHeightRequest="780" HorizontalOptions="Center" VerticalOptions="Fill" Stroke="{DynamicResource ModalLine}" Background="{DynamicResource ModalSurface}" Padding="22">
+        <Grid RowDefinitions="Auto,*,Auto" RowSpacing="14">
+          <VerticalStackLayout Spacing="5">
+            <Label Text="CHOOSE OPTIMIZATION METHOD" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
+            <Label Text="What should this operation do?" FontSize="22" FontAttributes="Bold" />
+            <Label Text="General-purpose methods appear first; specialized and higher-write options appear lower." FontSize="11" TextColor="{DynamicResource Muted}" />
+          </VerticalStackLayout>
+          <CollectionView x:Name="PolicyList" Grid.Row="1" SelectionMode="Single" SelectionChanged="OnPolicySelected">
+            <CollectionView.ItemTemplate>
+              <DataTemplate>
+                <Border Stroke="{DynamicResource OptionStroke}" Background="{DynamicResource OptionSurface}" StrokeShape="RoundRectangle 10" Padding="12" Margin="0,0,0,7">
+                  <Grid ColumnDefinitions="44,*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="12">
+                    <Border Grid.RowSpan="2" WidthRequest="36" HeightRequest="36" Background="{DynamicResource OptionIconSurface}" Stroke="{DynamicResource OptionIconStroke}" StrokeShape="RoundRectangle 18" VerticalOptions="Center">
+                      <Label Text="{Binding Icon}" FontSize="18" TextColor="{DynamicResource Accent}" HorizontalOptions="Center" VerticalOptions="Center" />
+                    </Border>
+                    <Label Grid.Column="1" Text="{Binding Name}" FontFamily="OpenSansSemibold" FontSize="13" />
+                    <Label Grid.Row="1" Grid.Column="1" Text="{Binding Description}" FontSize="10" TextColor="{DynamicResource Muted}" LineHeight="1.25" />
+                    <Label Grid.Column="2" Grid.RowSpan="2" Text="›" FontSize="22" TextColor="{DynamicResource Chevron}" VerticalOptions="Center" />
+                  </Grid>
+                </Border>
+              </DataTemplate>
+            </CollectionView.ItemTemplate>
+          </CollectionView>
           <Button Grid.Row="2" Text="Cancel" Clicked="OnCancelPolicy" BackgroundColor="{DynamicResource ButtonSurface}" HorizontalOptions="End" />
         </Grid>
       </Border>

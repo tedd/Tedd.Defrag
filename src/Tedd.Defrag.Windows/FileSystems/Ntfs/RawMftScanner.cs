@@ -114,7 +114,7 @@ public sealed class RawMftScanner
                 }
             }
         }
-        var rules = new PathRules(request.SelectedPaths, request.Exclusions);
+        var rules = PathRules.ForJob(request);
         bool hasExclusions = rules.HasExclusions;
         var table = new FileTable(volume.Info.Root, initialFileCapacity: Math.Max(16, records.Count),
             initialDirectoryCapacity: Math.Max(16, records.Count / 16));

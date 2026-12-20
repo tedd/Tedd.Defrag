@@ -31,6 +31,10 @@ public sealed record DesktopSettings
     public string MinimumFragments { get; init; } = "20";
     public string MinimumFileMiB { get; init; } = "";
     public string MaximumFileMiB { get; init; } = "";
+    public SnapshotHandlingMode SnapshotMode { get; init; } = SnapshotHandlingMode.Protect;
+    public bool ExcludeSystemVolumeInformation { get; init; } = true;
+    public bool AlignToVssBlockSize { get; init; } = true;
+    public string SnapshotMaxFragmentMiB { get; init; } = "64";
 }
 
 public sealed record DesktopPathRule(PathRule Rule, bool Directory);

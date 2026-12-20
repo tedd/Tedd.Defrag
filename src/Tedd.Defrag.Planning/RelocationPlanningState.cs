@@ -38,7 +38,7 @@ internal sealed class RelocationPlanningState
 
     public RelocationPlanningState(VolumeLayout layout, int[] candidateOrder, int count, FreeSpaceIndex free,
         PathRules rules, IReadOnlySet<ulong>? blockedFiles, Action check, JobRequest? defragRequest = null,
-        RelocationPlanningState? previous = null, bool packing = false)
+        RelocationPlanningState? previous = null, bool packing = false, long snapshotMaxFragmentClusters = 0, int vssAlignment = 1)
     {
         files = layout.Table;
         // Goals from an invalidated plan stay where still feasible, so a new barrier
@@ -76,6 +76,7 @@ internal sealed class RelocationPlanningState
             }
             else
             {
+                HashSet<int>? targetSet = snapshotMaxFragmentClusters > 0 ? new HashSet<int>(order) : null;
                 for (int index = 0; index < fileCount; index++)
                 {
                     CheckWork();
@@ -83,6 +84,18 @@ internal sealed class RelocationPlanningState
                     ReadOnlySpan<Extent> extents = files.GetExtents(index);
                     if (!file.Movable || !rules.IsSelected(files, index) || rules.IsExcluded(files, index) || blockedFiles?.Contains(file.FileId) == true || !HasDenseVcns(extents)) continue;
                     if (!CanSupport(in file, defragRequest)) continue;
+                    if (snapshotMaxFragmentClusters > 0)
+                    {
+                        bool isTarget = targetSet!.Contains(index);
+                        if (isTarget)
+                        {
+                            if (!LayoutPlanner.CanDefragmentUnderSnapshotCap(extents, snapshotMaxFragmentClusters)) continue;
+                        }
+                        else if (LayoutPlanner.HasExtentAtOrAbove(extents, snapshotMaxFragmentClusters))
+                        {
+                            continue;
+                        }
+                    }
                     if (!TryClaimExtents(extents, domain, layout.TotalClusters, out long totalLen)) continue;
                     eligible[index] = 1;
                     lengths[index] = totalLen;
@@ -171,19 +184,36 @@ internal sealed class RelocationPlanningState
                     long target = -1, preserved = 0;
                     if (defragRequest != null)
                     {
+                        ReadOnlySpan<Extent> fileExtents = files.GetExtents(index);
                         var anchors = new Dictionary<long, long>();
-                        foreach (var extent in files.GetExtents(index))
+                        foreach (var extent in fileExtents)
                         {
                             long anchor = extent.Lcn - extent.Vcn;
                             if (anchor >= 0) anchors[anchor] = anchors.GetValueOrDefault(anchor) + extent.Length;
                         }
                         foreach (var (anchor, clusters) in anchors)
-                            if (clusters > preserved && placements.Contains(anchor, lengths[index]))
-                            { target = anchor; preserved = clusters; }
+                        {
+                            if (clusters <= preserved || !placements.Contains(anchor, lengths[index])) continue;
+                            if (snapshotMaxFragmentClusters > 0 && !AnchorPreservesLargeExtents(fileExtents, anchor, snapshotMaxFragmentClusters)) continue;
+                            target = anchor; preserved = clusters;
+                        }
                     }
                     // Packing takes the lowest range that holds the whole stream, so a smaller
                     // stream later in physical order still fills a hole a larger one skipped.
-                    if (target < 0) target = placements.FindFirstFit(lengths[index], after: defragRequest == null && !packing ? cursor : 0);
+                    if (target < 0)
+                    {
+                        if (defragRequest != null && snapshotMaxFragmentClusters > 0 && LayoutPlanner.HasExtentAtOrAbove(files.GetExtents(index), snapshotMaxFragmentClusters))
+                        {
+                            if (KeepInPlace(index)) constrained.Add(index);
+                            else { constrained.Add(index); unplaced.Add(index); }
+                            continue;
+                        }
+                        long after = defragRequest == null && !packing ? cursor : 0;
+                        target = vssAlignment > 1
+                            ? placements.FindFirstFit(lengths[index], after: after, alignment: vssAlignment)
+                            : placements.FindFirstFit(lengths[index], after: after);
+                        if (target < 0 && vssAlignment > 1) target = placements.FindFirstFit(lengths[index], after: after);
+                    }
                     // Out of order but contiguous is preferable to leaving the stream in place.
                     if (target < 0 && defragRequest == null) target = placements.FindFirstFit(lengths[index]);
                     if (target < 0)
@@ -219,7 +249,10 @@ internal sealed class RelocationPlanningState
                     foreach (int index in displaced.OrderByDescending(index => lengths[index]).ThenBy(index => index))
                     {
                         CheckWork();
-                        long target = placements.FindFirstFit(lengths[index]);
+                        long target = vssAlignment > 1
+                            ? placements.FindFirstFit(lengths[index], alignment: vssAlignment)
+                            : placements.FindFirstFit(lengths[index]);
+                        if (target < 0 && vssAlignment > 1) target = placements.FindFirstFit(lengths[index]);
                         if (target >= 0) { placements.Reserve(target, lengths[index]); targets[index] = target; }
                         else if (TryCoalesceNeighborsFor(index)) { }
                         else if (!Scatter(index)) { constrained.Add(index); unplaced.Add(index); continue; }
@@ -351,6 +384,14 @@ internal sealed class RelocationPlanningState
     private void CheckWork()
     {
         if ((++workSinceCheckpoint & 1023) == 0) checkpoint();
+    }
+
+    private static bool AnchorPreservesLargeExtents(ReadOnlySpan<Extent> extents, long anchor, long maxFragmentClusters)
+    {
+        foreach (var extent in extents)
+            if (!extent.IsSparse && extent.Length >= maxFragmentClusters && extent.Lcn != anchor + extent.Vcn)
+                return false;
+        return true;
     }
 
     private static bool CanSupport(in FileEntry file, JobRequest request)

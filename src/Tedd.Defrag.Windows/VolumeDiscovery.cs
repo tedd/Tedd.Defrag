@@ -18,9 +18,14 @@ public static class VolumeDiscovery
         return path.ToUpperInvariant();
     }
     public static string Device(string root) => @"\\.\" + Root(root)[..2];
-    public static VolumeInfo[] List() => DriveInfo.GetDrives().Where(d => d.IsReady && d.DriveType is DriveType.Fixed or DriveType.Removable)
-        .Select(d => Get(d.Name)).ToArray();
-    public static unsafe VolumeInfo Get(string input)
+    public static VolumeInfo[] List()
+    {
+        var snapshots = VolumeSnapshotDiscovery.QueryAll();
+        return DriveInfo.GetDrives().Where(d => d.IsReady && d.DriveType is DriveType.Fixed or DriveType.Removable)
+            .Select(d => Get(d.Name, snapshots)).ToArray();
+    }
+    public static VolumeInfo Get(string input) => Get(input, null);
+    private static unsafe VolumeInfo Get(string input, VolumeSnapshotDiscovery.SnapshotTable? snapshotTable)
     {
         string root = Root(input); var drive = new DriveInfo(root);
         string id = root; char[] guid = new char[128];
@@ -28,6 +33,7 @@ public static class VolumeDiscovery
         uint sectors = 0, sectorBytes = 0, freeClusters = 0, total = 0;
         int clusterSize = PInvoke.GetDiskFreeSpace(root, out sectors, out sectorBytes, out freeClusters, out total) ? checked((int)(sectors * sectorBytes)) : 4096;
         bool? seek = null, trim = null; string[] resources = ["unresolved-storage"]; string confidence = "Unknown; conservatively serialized";
+        VolumeSnapshotInfo? snapshots = null;
         try
         {
             using var handle = NativeIo.Open(Device(root));
@@ -44,6 +50,7 @@ public static class VolumeDiscovery
                 }
             }
             seek = QueryBoolean(handle, 7); trim = QueryBoolean(handle, 8);
+            snapshots = VolumeSnapshotDiscovery.Query(id, handle, snapshotTable);
             // Disk extents may describe a virtual disk, not its backing disks. Mark such devices unresolved.
             using var search = new ManagementObjectSearcher("SELECT Index,Model,InterfaceType FROM Win32_DiskDrive");
             using var disks = search.Get();
@@ -58,7 +65,8 @@ public static class VolumeDiscovery
             }
         }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or ManagementException or UnauthorizedAccessException) { }
-        return new(id, root, drive.VolumeLabel, drive.DriveFormat, drive.TotalSize, drive.AvailableFreeSpace, clusterSize, seek, trim, resources, confidence);
+        snapshots ??= VolumeSnapshotDiscovery.Query(id, null, snapshotTable);
+        return new(id, root, drive.VolumeLabel, drive.DriveFormat, drive.TotalSize, drive.AvailableFreeSpace, clusterSize, seek, trim, resources, confidence, snapshots);
     }
     private static bool? QueryBoolean(Microsoft.Win32.SafeHandles.SafeFileHandle handle, int property)
     {

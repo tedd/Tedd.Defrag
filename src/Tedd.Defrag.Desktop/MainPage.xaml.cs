@@ -104,6 +104,13 @@ public partial class MainPage : ContentPage
         };
         _settingTheme = false;
         ResourcePreset.ItemsSource = new[] { "Quiet · bounded maintenance", "Balanced · responsive", "Performance · full speed" };
+        SnapshotModePicker.ItemsSource = new[]
+        {
+            "Protect snapshots (recommended)",
+            "Block writes when snapshots exist",
+            "Allow all operations (warn only)"
+        };
+        SnapshotModePicker.SelectedIndex = 0;
         FileRuleKind.ItemsSource = ExclusionRuleKind.ItemsSource = CompressionRuleKind.ItemsSource = new[] { "File", "Folder", "Wildcard", "Glob", "Regular expression" };
         FileRuleKind.SelectedIndex = ExclusionRuleKind.SelectedIndex = CompressionRuleKind.SelectedIndex = 0;
         CompressionModePicker.ItemsSource = CompressionModes.Supported.Select(CompressionModes.DisplayName).ToArray();
@@ -525,7 +532,9 @@ public partial class MainPage : ContentPage
     private void SelectVolume(VolumeInfo? volume)
     {
         CancelMapInteraction();
-        _volume = volume; _map.SetRegion(0, 0, 0, []);
+        _volume = volume;
+        _map.BytesPerCluster = volume?.BytesPerCluster ?? 0;
+        _map.SetRegion(0, 0, 0, []);
         PolicyList.ItemsSource = Policies.Where(p => volume != null && FileSystemCapabilities.Supports(volume.FileSystem, p.Operation)).ToArray();
         if (volume != null && !FileSystemCapabilities.Supports(volume.FileSystem, _selectedPolicy.Operation))
         {
@@ -534,32 +543,46 @@ public partial class MainPage : ContentPage
         _overview.Cells = []; _overview.TotalClusters = _overview.StartCluster = _overview.ClusterCount = 0;
         ClearFileHighlight(); ClusterOverlay.IsVisible = false; DiagnosticsOverlay.IsVisible = false; ReportOverlay.IsVisible = false;
         _map.EmptyMessage = volume == null ? "Connect a volume and refresh to begin." :
-            FileSystemCapabilities.IsSupported(volume.FileSystem) ? "Analyze this volume to reveal its allocation map." : "Select an NTFS, ReFS, FAT or FAT32 volume to analyze its allocation.";
+            FileSystemCapabilities.IsSupported(volume.FileSystem) ? "Analyze this volume to visualize its layout." : "Select an NTFS, ReFS, FAT or FAT32 volume to analyze.";
         RedrawMap(); RedrawOverview();
-        ModeBadge.Text = volume?.FileSystem.ToUpperInvariant() ?? "NO VOLUME";
-        VolumeTitle.Text = volume == null ? "No volume selected" : $"{volume.Root[..2]}  {volume.Label}";
-        MapSubtitle.Text = volume == null ? "Connect a volume and refresh to begin." : $"{volume.FileSystem} · {volume.BytesPerCluster:N0}-byte clusters · awaiting analysis";
+        bool supported = volume != null && FileSystemCapabilities.IsSupported(volume.FileSystem);
+        SetModeBadge(volume == null ? "NO VOLUME" : supported ? "READY" : "UNSUPPORTED", "BadgeSurface", "BadgeLine", "BadgeText");
+        VolumeTitle.Text = volume == null ? "Select a volume" : $"{volume.Root[..2]}  {volume.Label}";
+        VolumeSubtitle.Text = UiTextFormatter.FormatVolumeSubtitle(volume, null, false, 0, false);
+        MapSubtitle.Text = UiTextFormatter.FormatMapSubtitle(null, false, false, 0, false);
         MapScanProgress.IsVisible = false;
         MapScanProgress.Progress = 0;
+        MapNotice.IsVisible = false;
+        MapNotice.Text = "";
         CompressionNotice.Text = volume == null || volume.FileSystem.Equals("NTFS", StringComparison.OrdinalIgnoreCase)
-            ? "Compression targets are applied before the MFT is read and are available only on NTFS volumes."
-            : $"{volume.Root} uses {volume.FileSystem}. Compression targets will be skipped; analysis and supported maintenance remain available.";
-        TopologyText.Text = volume == null ? "" : string.Join(", ", volume.Resources) + "\n" + volume.TopologyConfidence;
+            ? "Optional NTFS compression applied before analysis."
+            : $"{volume.Root} uses {volume.FileSystem}. Compression targets are skipped on non-NTFS volumes.";
+        TopologyText.Text = volume == null ? "" : string.Join(", ", volume.Resources) + " (" + volume.TopologyConfidence + ")";
+        UpdateSnapshotStatusDisplay(volume, volume != null && _volumeSessions.TryGetValue(volume.Id, out var existingSession) ? existingSession : null);
         FreeMetric.Text = volume == null ? "—" : Format.Bytes(volume.FreeBytes);
-        CapacityDetail.Text = volume == null ? "Select a volume" : $"of {Format.Bytes(volume.SizeBytes)} capacity";
+        CapacityDetail.Text = volume == null ? "Select a volume" : $"of {Format.Bytes(volume.SizeBytes)}";
         FragmentMetric.Text = "—"; StreamDetail.Text = "Awaiting analysis"; MovedMetric.Text = "0 B";
         FileList.ItemsSource = null; CompressedFileList.ItemsSource = null;
+        FragmentedListSummary.Text = "Available after analysis";
+        CompressedSectionCard.IsVisible = volume == null || volume.FileSystem.Equals("NTFS", StringComparison.OrdinalIgnoreCase);
         CompressionInventorySummary.Text = volume?.FileSystem.Equals("NTFS", StringComparison.OrdinalIgnoreCase) == true
-            ? "Awaiting analysis" : "Compression inventory requires NTFS";
-        JobTitle.Text = "Ready when you are"; JobMessage.Text = "Analyze this volume before planning changes.";
-        JobProgress.Progress = 0; ProgressText.Text = "READY"; WarningsText.Text = ""; PauseButton.IsEnabled = CancelButton.IsEnabled = false;
+            ? "Available after analysis" : "NTFS only";
+        ActivitySpinner.IsVisible = ActivitySpinner.IsRunning = false;
+        ActivityElapsed.IsVisible = false;
+        JobTitle.Text = "Ready when you are";
+        JobMessage.Text = supported || volume == null ? "Analyze this volume to inspect fragmentation and layout." : "Analysis and optimization require an NTFS, ReFS, FAT or FAT32 volume.";
+        JobProgress.Progress = 0; ProgressText.Text = "READY";
+        WarningsCard.IsVisible = false; WarningsPanel.IsVisible = false; WarningsToggleButton.Text = "Show"; WarningsText.Text = "";
+        PauseButton.IsEnabled = CancelButton.IsEnabled = false;
+        DetailsButton.IsVisible = ViewReportButton.IsVisible = false;
         PhaseProgressPanel.IsVisible = false;
-        ObservationText.Text = "Awaiting analysis"; BudgetDetail.Text = "No relocation limit";
-        CellDetail.Text = "Hover to inspect a cluster range. Click for files; drag to pan."; UpdateRange();
+        BudgetDetail.Text = "No data moved yet";
+        RecommendationDetailsPanel.IsVisible = false;
+        RecommendationDetailsToggle.IsVisible = false;
+        RecommendationDetailsToggle.Text = "Show details";
+        UpdateRange();
         RenderRecommendation(null);
-        FooterStatus.Text = volume == null ? "●  No available volumes · refresh to try again" : $"●  {volume.Root} selected · administrator access active";
-        if (volume != null && !FileSystemCapabilities.IsSupported(volume.FileSystem))
-            JobMessage.Text = "Analysis and optimization require an NTFS, ReFS, FAT or FAT32 volume.";
+        FooterStatus.Text = UiTextFormatter.FormatFooterStatus(null, volume);
         if (volume != null && _volumeSessions.TryGetValue(volume.Id, out var session) && session.Snapshot != null)
         {
             Render(session);
@@ -567,6 +590,13 @@ public partial class MainPage : ContentPage
         }
         UpdateVolumeActions();
         _ = Poll();
+    }
+    private void SetModeBadge(string text, string surfaceKey, string lineKey, string textKey)
+    {
+        ModeBadge.Text = text;
+        ModeBadgeBorder.SetDynamicResource(Border.BackgroundProperty, surfaceKey);
+        ModeBadgeBorder.SetDynamicResource(Border.StrokeProperty, lineKey);
+        ModeBadge.SetDynamicResource(Label.TextColorProperty, textKey);
     }
     private void UpdateVolumeActions()
     {
@@ -577,6 +607,8 @@ public partial class MainPage : ContentPage
         PauseButton.IsVisible = CancelButton.IsVisible = showJobControls;
         PauseButton.IsEnabled = CancelButton.IsEnabled = showJobControls;
         PauseButton.Text = session?.Snapshot?.Id == session?.JobId && session?.Snapshot?.State == JobState.Paused ? "Resume" : "Pause";
+        DetailsButton.IsVisible = session?.Snapshot != null || _submitting;
+        ViewReportButton.IsVisible = !_submitting && session?.Snapshot is { IsTerminal: true };
         bool available = !_submitting && !jobActive && _volume != null && FileSystemCapabilities.IsSupported(_volume.FileSystem);
         AnalyzeButton.IsEnabled = available && InvalidInput(Operation.Analyze) == null;
         PreviewButton.IsEnabled = OptimizeButton.IsEnabled = available && InvalidInput(_selectedPolicy.Operation) == null && FileSystemCapabilities.Supports(_volume!.FileSystem, _selectedPolicy.Operation);
@@ -592,7 +624,12 @@ public partial class MainPage : ContentPage
         foreach (var button in VolumesPanel.Children.OfType<Button>())
         {
             button.IsEnabled = !_submitting;
-            button.SetDynamicResource(Button.BackgroundColorProperty, Equals(button.BindingContext, _volume?.Id) ? "NavSelected" : "ButtonSurface");
+            string? id = button.BindingContext as string;
+            bool selected = Equals(id, _volume?.Id);
+            bool active = id != null && _volumeSessions.TryGetValue(id, out var volSession) && HasActiveJob(volSession);
+            if (id != null && _volumes.FirstOrDefault(v => v.Id == id) is { } vol)
+                button.Text = $"{(active ? "●" : "▣")}  {vol.Root[..2]}   {vol.Label}";
+            button.SetDynamicResource(Button.BackgroundColorProperty, selected ? "NavSelected" : "ButtonSurface");
         }
     }
     private JobRequest Request(Operation operation, bool preview)
@@ -611,6 +648,7 @@ public partial class MainPage : ContentPage
                 VerifyMoves = VerifyMovesSwitch.IsToggled,
                 AffinityMask = AffinityEntry.Value,
                 IdleOnly = IdleSwitch.IsToggled, AcOnly = AcSwitch.IsToggled, Background = BackgroundSwitch.IsToggled },
+            Snapshots = CurrentSnapshotPolicy(),
             MaxMoveBytes = InputBytes(BudgetEntry), MaxMinutes = (int)MinutesEntry.Value,
             MinimumFragments = MinFragmentsEntry.IsInputValid ? (int)MinFragmentsEntry.Value : 20,
             MinimumFileBytes = InputBytes(MinFileSizeEntry), MaximumFileBytes = InputBytes(MaxFileSizeEntry),
@@ -634,6 +672,13 @@ public partial class MainPage : ContentPage
             var request = Request(operation, preview);
             if (!preview)
             {
+                var effectiveVolume = EffectiveVolumeWithSnapshots(_volume!, CurrentSession);
+                if (SnapshotPolicy.CheckExecutionPolicy(request, effectiveVolume) is { } snapshotBlock)
+                {
+                    if (await DisplayAlertAsync("Blocked by snapshot settings", snapshotBlock, "Open Settings", "Close"))
+                        ShowPage(PageView.Settings);
+                    return;
+                }
                 string details = operation == Operation.ZeroFreeSpace ?
                     "Pre-zeroing is for virtual-disk workflows that require it. It can expand thin storage and consume host capacity; it does not compact the disk itself." :
                     $"Run {_selectedPolicy.Name} on {request.Volume}, with {Limit(request.MaxMoveBytes, Format.Bytes, "no relocation limit")} and {Limit(request.MaxMinutes, n => $"{n}-minute limit", "no time limit")}?";
@@ -644,6 +689,16 @@ public partial class MainPage : ContentPage
                     : $"\n\nScope: included files only ({request.SelectedPaths.Length:N0} rules). Other files will not be moved.";
                 if (_volume?.SeekPenalty != true && operation is not (Operation.ReTrim or Operation.SlabConsolidate or Operation.Automatic or Operation.ZeroFreeSpace))
                     details += "\n\nThis is SSD or unknown media. Relocation adds writes. Greater logical contiguity can reduce host I/O requests, but the device controls internal placement. Review the previewed write estimate.";
+                if (effectiveVolume.Snapshots is { HasSnapshots: true } activeSnapshots)
+                {
+                    details += "\n\n" + SnapshotPolicy.FormatWarning(effectiveVolume.Root, activeSnapshots);
+                    if (SnapshotPolicy.IsProtectionActive(request, effectiveVolume))
+                        details += " " + SnapshotPolicy.FormatProtectionActiveWarning(request, effectiveVolume);
+                }
+                else if (effectiveVolume.Snapshots is { State: SnapshotDetectionState.Unknown })
+                {
+                    details += $"\n\nVolume Shadow Copy status will be verified by the elevated worker before changes begin (mode: {request.Snapshots.Mode}).";
+                }
                 if (request.CompressionTargets.Length > 0 && _volume?.FileSystem.Equals("NTFS", StringComparison.OrdinalIgnoreCase) == true)
                     details += $"\n\n{request.CompressionTargets.Length:N0} compression target rules will be applied before the MFT is read. Compression can rewrite each matched file; {request.CompressionExcludedExtensions.Length:N0} excluded extensions will be ignored.";
                 else if (request.CompressionTargets.Length > 0)
@@ -653,7 +708,15 @@ public partial class MainPage : ContentPage
                 if (!await DisplayAlertAsync("Review disk operation", details, "Start job", "Cancel")) return;
                 await RunCleanupBeforeDefrag(cleanupPlan);
             }
-            OptimizeButton.IsEnabled = false; FooterStatus.Text = "Connecting to the worker…";
+            OptimizeButton.IsEnabled = false;
+            ActivitySpinner.IsVisible = ActivitySpinner.IsRunning = true;
+            ActivityElapsed.Text = "00:00:00"; ActivityElapsed.IsVisible = true;
+            JobTitle.Text = $"Starting {UiTextFormatter.OperationName(operation).ToLowerInvariant()}…";
+            JobMessage.Text = "Connecting to background worker…";
+            JobProgress.Progress = 0;
+            ProgressText.Text = "STARTING";
+            SetModeBadge("STARTING", "NoticeSurface", "NoticeLine", "Accent");
+            FooterStatus.Text = $"●  {request.Volume} · Starting {UiTextFormatter.OperationName(operation).ToLowerInvariant()}…";
             var session = CurrentSession ?? throw new InvalidOperationException("Select an available NTFS, ReFS, FAT or FAT32 volume first.");
             session.JobId = (await _client.Send(new("submit", Job: request), startBroker: true)).Id;
             session.AttachedExistingJob = false;
@@ -661,17 +724,32 @@ public partial class MainPage : ContentPage
             // The terminal snapshot holds only the final layout, so retain the pre-job map for the report.
             session.CaptureReportLayout = !preview && operation != Operation.Analyze;
             session.ReportBeforeCells = session.CaptureReportLayout && session.Cells.Length > 0 ? session.Cells.ToArray() : null;
-            DiagnosticsTitle.Text = "Waiting for worker"; DiagnosticsCount.Text = "Queued";
+            DiagnosticsTitle.Text = JobTitle.Text; DiagnosticsCount.Text = "Queued";
             DiagnosticsElapsed.Text = "00:00:00"; DiagnosticsProgress.Progress = 0;
             DiagnosticsProcessors.Text = DiagnosticsThreads.Text = DiagnosticsCpu.Text = DiagnosticsMemory.Text = "—";
             DiagnosticsPlanned.Text = DiagnosticsCompleted.Text = DiagnosticsFailed.Text = "0"; DiagnosticsRelocated.Text = "0 B";
+            CompressionDetailsCard.IsVisible = false;
             RenderPhase(null, ScanStatus, ScanProgress, ScanRate, ScanWorkers, ScanRequests);
             RenderPhase(null, PlanningStatus, PlanningProgress, PlanningRate, PlanningWorkers, PlanningRequests);
             RenderPhase(null, ExecutionStatus, ExecutionProgress, ExecutionRate, ExecutionWorkers, ExecutionRequests, ExecutionBytes);
-            DiagnosticsBusy.IsRunning = true; DiagnosticsOverlay.IsVisible = true;
-            ResetMapView(); FooterStatus.Text = "●  Job submitted · worker active"; await Poll();
+            DiagnosticsBusy.IsRunning = true;
+            ResetMapView(); FooterStatus.Text = $"●  {request.Volume} · {UiTextFormatter.OperationName(operation)} started"; await Poll();
         }
-        catch (Exception e) { await DisplayAlertAsync("Job could not start", e.Message, "Close"); FooterStatus.Text = e.Message; }
+        catch (Exception e)
+        {
+            ActivitySpinner.IsVisible = ActivitySpinner.IsRunning = false;
+            if (CurrentSession is { Snapshot: not null } existing) Render(existing);
+            else
+            {
+                ActivityElapsed.IsVisible = false;
+                JobTitle.Text = "Ready when you are";
+                JobMessage.Text = "Analyze this volume to inspect fragmentation and layout.";
+                ProgressText.Text = "READY";
+                SetModeBadge("READY", "BadgeSurface", "BadgeLine", "BadgeText");
+            }
+            await DisplayAlertAsync("Job could not start", e.Message, "Close");
+            FooterStatus.Text = $"●  {e.Message}";
+        }
         finally { _submitting = false; UpdateVolumeActions(); }
     }
     private async Task Poll()
@@ -697,6 +775,7 @@ public partial class MainPage : ContentPage
         session.Snapshot = snapshot;
         session.SnapshotReceivedAt = System.Diagnostics.Stopwatch.GetTimestamp();
         if (snapshot.ObservedAt.HasValue && snapshot.TotalBytes > 0) session.LayoutSnapshot = snapshot;
+        if (snapshot.Snapshots != null) session.ObservedSnapshots = snapshot.Snapshots;
         if (snapshot.Map != null && !snapshot.Map.AsSpan().SequenceEqual(session.Cells)) session.Cells = snapshot.Map;
         if (session.CaptureReportLayout && session.ReportBeforeCells == null && snapshot.Id == session.AwaitingReport &&
             snapshot.ObservedAt.HasValue && snapshot.Map is { Length: > 0 } && snapshot.BytesMoved == 0)
@@ -721,7 +800,10 @@ public partial class MainPage : ContentPage
         bool buildingMap = snapshot.ObservedAt == null && snapshot.Map != null;
         bool isScanning = snapshot.State == JobState.Scanning || (buildingMap && !snapshot.IsTerminal);
         bool isRunning = snapshot.State is JobState.Running or JobState.Planning;
+        bool isActive = !snapshot.IsTerminal;
+        bool isBusy = isActive && snapshot.State is not (JobState.Paused or JobState.WaitingForIdle);
         double scanProgress = Math.Clamp(snapshot.Progress, 0, 1);
+        _map.BytesPerCluster = _volume?.BytesPerCluster ?? 0;
         _map.Animation.SetJobActivity(isScanning, isRunning, (float)scanProgress);
         MapScanProgress.IsVisible = isScanning;
         MapScanProgress.Progress = isScanning ? scanProgress : 0;
@@ -739,52 +821,148 @@ public partial class MainPage : ContentPage
             RedrawOverview();
             _ = LoadRegion(_map.StartCluster, _map.ClusterCount);
         }
-        if (_volume != null && buildingMap)
-            MapSubtitle.Text = $"{_volume.FileSystem} · {_volume.BytesPerCluster:N0}-byte clusters · {(snapshot.IsTerminal ? "partial analysis" : $"analyzing {scanProgress:P0}")} · classifications provisional";
-        else if (_volume != null && layout?.ObservedAt.HasValue == true)
-            MapSubtitle.Text = $"{_volume.FileSystem} · {_volume.BytesPerCluster:N0}-byte clusters · observed {layout.ObservedAt.Value.ToLocalTime():HH:mm:ss}";
+
+        (string badgeSurface, string badgeLine, string badgeText) = snapshot.State switch
+        {
+            JobState.Completed or JobState.Scanning or JobState.Planning or JobState.Running or JobState.Queued => ("NoticeSurface", "NoticeLine", "Accent"),
+            JobState.Failed or JobState.Interrupted => ("DangerSurface", "DangerText", "DangerText"),
+            _ => ("BadgeSurface", "BadgeLine", "BadgeText")
+        };
+        SetModeBadge(UiTextFormatter.StateLabel(snapshot.State).ToUpperInvariant(), badgeSurface, badgeLine, badgeText);
+        VolumeSubtitle.Text = UiTextFormatter.FormatVolumeSubtitle(_volume, layout?.ObservedAt, isScanning, scanProgress, snapshot.IsTerminal);
+        MapSubtitle.Text = UiTextFormatter.FormatMapSubtitle(layout?.ObservedAt, isScanning, isRunning, scanProgress, snapshot.IsTerminal);
+
         if (layout?.TotalBytes > 0)
         {
-            FreeMetric.Text = Format.Bytes(layout.FreeBytes); CapacityDetail.Text = $"of {Format.Bytes(layout.TotalBytes)} capacity";
-            FragmentMetric.Text = layout.FragmentedFiles.ToString("N0"); StreamDetail.Text = $"of {layout.TotalFiles:N0} allocated streams";
+            FreeMetric.Text = Format.Bytes(layout.FreeBytes);
+            CapacityDetail.Text = $"of {Format.Bytes(layout.TotalBytes)}";
+            FragmentMetric.Text = layout.FragmentedFiles.ToString("N0");
+            double pct = layout.TotalFiles > 0 ? (double)layout.FragmentedFiles / layout.TotalFiles : 0;
+            StreamDetail.Text = $"{pct:P1} of {layout.TotalFiles:N0} files";
         }
-        MovedMetric.Text = snapshot.BytesMoved == 0 && snapshot.State is JobState.Queued or JobState.Scanning or JobState.Planning ? "Pending" : Format.Bytes(snapshot.BytesMoved);
-        BudgetDetail.Text = snapshot.PlannedBytes > 0 ? $"{Format.Bytes(snapshot.PlannedBytes)} planned" : snapshot.State switch
+        MovedMetric.Text = snapshot.BytesMoved == 0 && snapshot.State is JobState.Queued or JobState.Scanning or JobState.Planning
+            ? "0 B" : Format.Bytes(snapshot.BytesMoved);
+        BudgetDetail.Text = snapshot.PlannedBytes > 0 ? $"of {Format.Bytes(snapshot.PlannedBytes)} planned" : snapshot.State switch
         {
-            JobState.Queued or JobState.Scanning => "Relocation begins after analysis",
-            JobState.Planning => "Calculating eligible placements",
-            JobState.Paused or JobState.WaitingForIdle => snapshot.Message,
-            _ => "Relocation payload, not NAND writes"
+            JobState.Queued or JobState.Scanning => "Analyzing before moving",
+            JobState.Planning => "Planning moves",
+            JobState.Paused or JobState.WaitingForIdle => UiTextFormatter.StateLabel(snapshot.State),
+            _ => snapshot.BytesMoved > 0 ? $"{CompletedMovesLabel(snapshot)} moves completed" : "No data moved yet"
         };
-        JobTitle.Text = snapshot.Operation + " · " + snapshot.State; JobMessage.Text = snapshot.Message;
-        JobProgress.Progress = Math.Clamp(snapshot.TotalProgress ?? 0, 0, 1);
-        ProgressText.Text = TotalProgressLabel(snapshot);
-        PhaseProgressPanel.IsVisible = !snapshot.IsTerminal;
-        PhaseProgress.Progress = Math.Clamp(snapshot.Progress, 0, 1);
-        bool batch = snapshot.State == JobState.Running && snapshot.Diagnostics?.Execution != null;
-        PhaseProgressText.Text = $"{(batch ? "This batch" : "This phase")}: {snapshot.Progress:P0}";
-        ObservationText.Text = snapshot.ObservedAt.HasValue ? $"Observed {snapshot.ObservedAt.Value.ToLocalTime():HH:mm:ss} · logical volume allocation" :
-            buildingMap ? $"{(snapshot.IsTerminal ? "Partial allocation map" : "Building allocation map")} · unread regions are blank · classifications provisional" : "Reading the current volume layout";
+
+        var (headline, detail) = UiTextFormatter.DescribeActivity(snapshot);
+        ActivitySpinner.IsVisible = ActivitySpinner.IsRunning = isBusy;
+        JobTitle.Text = headline;
+        JobMessage.Text = detail;
+        double overallProgress = snapshot.IsTerminal && snapshot.State is JobState.Completed or JobState.Partial
+            ? 1 : Math.Clamp(snapshot.TotalProgress ?? snapshot.Progress, 0, 1);
+        JobProgress.Progress = overallProgress;
+        ProgressText.Text = UiTextFormatter.FormatProgressBadge(snapshot);
+        ActivityElapsed.IsVisible = isActive || snapshot.ElapsedMilliseconds > 0;
+
+        bool showPhase = isActive && (
+            (snapshot.State == JobState.Running && snapshot.Diagnostics?.Execution != null) ||
+            (snapshot.TotalProgress.HasValue && Math.Abs(snapshot.TotalProgress.Value - snapshot.Progress) > 0.02));
+        PhaseProgressPanel.IsVisible = showPhase;
+        if (showPhase)
+        {
+            PhaseProgress.Progress = Math.Clamp(snapshot.Progress, 0, 1);
+            bool batch = snapshot.State == JobState.Running && snapshot.Diagnostics?.Execution != null;
+            string phaseName = snapshot.State switch
+            {
+                JobState.Scanning => snapshot.Diagnostics?.Scan?.Phase ?? "Scan",
+                JobState.Planning => snapshot.Diagnostics?.Planning?.Phase ?? "Planning",
+                JobState.Running => batch ? "Current batch" : "Current step",
+                _ => "Current step"
+            };
+            PhaseProgressText.Text = $"{phaseName}: {Math.Clamp(snapshot.Progress, 0, 1):P0}";
+        }
+
         if (!ReferenceEquals(FileList.ItemsSource, session.Files)) FileList.ItemsSource = session.Files;
+        if (session.Files is { Length: > 0 } fragmentedFiles)
+        {
+            FragmentedListSummary.Text = layout != null && layout.FragmentedFiles > fragmentedFiles.Length
+                ? $"Top {fragmentedFiles.Length:N0} of {layout.FragmentedFiles:N0} fragmented files"
+                : $"{fragmentedFiles.Length:N0} fragmented {(fragmentedFiles.Length == 1 ? "file" : "files")}";
+        }
+        else FragmentedListSummary.Text = layout?.ObservedAt.HasValue == true ? "No fragmented files found" : "Available after analysis";
+
         if (!ReferenceEquals(CompressedFileList.ItemsSource, session.CompressedFiles)) CompressedFileList.ItemsSource = session.CompressedFiles;
+        CompressedSectionCard.IsVisible = _volume == null || _volume.FileSystem.Equals("NTFS", StringComparison.OrdinalIgnoreCase);
         if (_volume?.FileSystem.Equals("NTFS", StringComparison.OrdinalIgnoreCase) != true)
-            CompressionInventorySummary.Text = "Compression inventory requires NTFS";
+            CompressionInventorySummary.Text = "NTFS only";
         else if (session.CompressionSnapshot is { } inventory)
         {
-            double savedRatio = inventory.CompressedLogicalBytes > 0
-                ? Math.Clamp((double)inventory.CompressedBytesSaved / inventory.CompressedLogicalBytes, 0, 1) : 0;
-            string limited = inventory.CompressedFileCount > (session.CompressedFiles?.Length ?? 0)
-                ? $" · showing top {(session.CompressedFiles?.Length ?? 0):N0}" : "";
-            string observed = inventory.CompressionObservedAt is { } at ? $" · observed {at.ToLocalTime():g}" : "";
-            CompressionInventorySummary.Text = $"{inventory.CompressedFileCount:N0} files · {Format.Bytes(inventory.CompressedBytesSaved)} saved · {savedRatio:P1}{limited}{observed}";
+            if (inventory.CompressedFileCount == 0)
+                CompressionInventorySummary.Text = "No compressed files found";
+            else
+            {
+                double savedRatio = inventory.CompressedLogicalBytes > 0
+                    ? Math.Clamp((double)inventory.CompressedBytesSaved / inventory.CompressedLogicalBytes, 0, 1) : 0;
+                string limited = inventory.CompressedFileCount > (session.CompressedFiles?.Length ?? 0)
+                    ? $" · top {(session.CompressedFiles?.Length ?? 0):N0} shown" : "";
+                CompressionInventorySummary.Text = $"{inventory.CompressedFileCount:N0} files · {Format.Bytes(inventory.CompressedBytesSaved)} saved ({savedRatio:P1}){limited}";
+            }
         }
-        else CompressionInventorySummary.Text = "Awaiting analysis";
-        WarningsText.Text = string.Join("\n", snapshot.Warnings ?? []);
-        FooterStatus.Text = $"●  {snapshot.Volume} · {snapshot.State} · {(session.AttachedExistingJob ? "attached worker job" : "application worker")}";
+        else CompressionInventorySummary.Text = "Available after analysis";
+
+        var warnings = snapshot.Warnings ?? [];
+        WarningsCard.IsVisible = warnings.Length > 0;
+        WarningsSummary.Text = warnings.Length == 1 ? "1 note from this run" : $"{warnings.Length:N0} notes from this run";
+        WarningsText.Text = string.Join("\n", warnings);
+        UpdateSnapshotStatusDisplay(_volume, session);
+
+        FooterStatus.Text = UiTextFormatter.FormatFooterStatus(snapshot, _volume);
         RenderDiagnostics(snapshot);
         RenderRecommendation(layout);
         UpdateVolumeActions();
     }
+    private void OnToggleFragmentedFiles(object? sender, EventArgs e)
+    {
+        FragmentedFilesPanel.IsVisible = !FragmentedFilesPanel.IsVisible;
+        FragmentedToggleButton.Text = FragmentedFilesPanel.IsVisible ? "Hide" : "Show";
+    }
+    private void OnToggleCompressedFiles(object? sender, EventArgs e)
+    {
+        CompressedFilesPanel.IsVisible = !CompressedFilesPanel.IsVisible;
+        CompressedToggleButton.Text = CompressedFilesPanel.IsVisible ? "Hide" : "Show";
+    }
+    private void OnToggleWarnings(object? sender, EventArgs e)
+    {
+        WarningsPanel.IsVisible = !WarningsPanel.IsVisible;
+        WarningsToggleButton.Text = WarningsPanel.IsVisible ? "Hide" : "Show";
+    }
+    private void OnToggleRecommendationDetails(object? sender, EventArgs e)
+    {
+        RecommendationDetailsPanel.IsVisible = !RecommendationDetailsPanel.IsVisible;
+        RecommendationDetailsToggle.Text = RecommendationDetailsPanel.IsVisible ? "Hide details" : "Show details";
+    }
+    private void OnToggleSystemMetrics(object? sender, EventArgs e)
+    {
+        SystemMetricsPanel.IsVisible = !SystemMetricsPanel.IsVisible;
+        SystemMetricsToggle.Text = SystemMetricsPanel.IsVisible ? "Hide system & worker metrics" : "Show system & worker metrics";
+    }
+    private void OnToggleReportDetails(object? sender, EventArgs e)
+    {
+        ReportDetailsPanel.IsVisible = !ReportDetailsPanel.IsVisible;
+        ReportDetailsToggle.Text = ReportDetailsPanel.IsVisible ? "Hide details" : "Show details";
+    }
+    private void OnTogglePatternHelp(object? sender, EventArgs e)
+    {
+        PatternHelpText.IsVisible = !PatternHelpText.IsVisible;
+        PatternHelpToggle.Text = PatternHelpText.IsVisible ? "Hide pattern help" : "Pattern matching help";
+    }
+    private void OnToggleCompressionSettings(object? sender, EventArgs e)
+    {
+        CompressionSettingsPanel.IsVisible = !CompressionSettingsPanel.IsVisible;
+        CompressionSettingsToggle.Text = CompressionSettingsPanel.IsVisible ? "Hide options" : "Show options";
+    }
+    private void OnOpenLastReport(object? sender, EventArgs e)
+    {
+        if (CurrentSession is not { Snapshot: { IsTerminal: true } snapshot } session) return;
+        ShowCompletionReport(snapshot, session.LastReportBeforeCells, session.LastReportAfterCells ?? session.Cells);
+    }
+    private void OnClearFileHighlight(object? sender, EventArgs e) => ClearFileHighlight();
     private void OnPerformanceDetails(object? sender, EventArgs e)
     {
         if (CurrentSession?.Snapshot is not { } snapshot) return;
@@ -816,14 +994,15 @@ public partial class MainPage : ContentPage
             JobState.Running => d?.Execution,
             _ => null
         };
-        DiagnosticsTitle.Text = snapshot.IsTerminal || current == null ? $"{snapshot.Operation} · {snapshot.State}" : current.Phase;
+        DiagnosticsTitle.Text = snapshot.IsTerminal || current == null ? UiTextFormatter.DescribeActivity(snapshot).Headline : current.Phase;
         DiagnosticsBusy.IsRunning = !snapshot.IsTerminal && snapshot.State is not (JobState.Paused or JobState.WaitingForIdle);
-        DiagnosticsProgress.Progress = Math.Clamp(snapshot.TotalProgress ?? 0, 0, 1);
+        DiagnosticsProgress.Progress = Math.Clamp(snapshot.TotalProgress ?? snapshot.Progress, 0, 1);
         DiagnosticsCount.Text = TotalProgressLabel(snapshot) + (current?.Total > 0
-            ? $" · {current.Completed:N0} / {current.Total:N0} {current.Unit} · this phase: {snapshot.Progress:P0}"
+            ? $" · {current.Completed:N0} / {current.Total:N0} {current.Unit} · step: {snapshot.Progress:P0}"
             : $" · {snapshot.Message}");
         DiagnosticsPause.Text = snapshot.State == JobState.Paused ? "Resume" : "Pause";
         DiagnosticsPause.IsEnabled = DiagnosticsCancel.IsEnabled = !snapshot.IsTerminal;
+        DiagnosticsPause.IsVisible = DiagnosticsCancel.IsVisible = !snapshot.IsTerminal;
         UpdateElapsed(snapshot, CurrentSession);
         DiagnosticsProcessors.Text = d?.LogicalProcessors.ToString("N0") ?? "Not reported";
         DiagnosticsThreads.Text = d?.ProcessThreads.ToString("N0") ?? "Not reported";
@@ -833,6 +1012,10 @@ public partial class MainPage : ContentPage
         DiagnosticsCompleted.Text = CompletedMovesLabel(snapshot);
         DiagnosticsFailed.Text = snapshot.FailedMoves.ToString("N0");
         DiagnosticsRelocated.Text = Format.Bytes(snapshot.BytesMoved);
+        bool showCompression = (!string.IsNullOrWhiteSpace(snapshot.CompressionStatus) &&
+            !snapshot.CompressionStatus.Equals("Not configured", StringComparison.OrdinalIgnoreCase))
+            || snapshot.CompressionFilesMatched > 0 || snapshot.CompressionFilesChanged > 0;
+        CompressionDetailsCard.IsVisible = showCompression;
         CompressionDetailStatus.Text = string.IsNullOrWhiteSpace(snapshot.CompressionStatus) ? "Not configured" : snapshot.CompressionStatus;
         CompressionDetailCurrent.Text = string.IsNullOrWhiteSpace(snapshot.CompressionCurrentPath) ? "—" : snapshot.CompressionCurrentPath;
         CompressionDetailWaiting.Text = $"{snapshot.CompressionFilesWaiting:N0} files · {Format.Bytes(snapshot.CompressionBytesWaiting)}";
@@ -865,7 +1048,9 @@ public partial class MainPage : ContentPage
         long elapsed = snapshot.ElapsedMilliseconds;
         if (!snapshot.IsTerminal && session?.Snapshot == snapshot && session.SnapshotReceivedAt != 0)
             elapsed += (long)System.Diagnostics.Stopwatch.GetElapsedTime(session.SnapshotReceivedAt).TotalMilliseconds;
-        DiagnosticsElapsed.Text = FormatElapsed(elapsed);
+        string formatted = FormatElapsed(elapsed);
+        ActivityElapsed.Text = formatted;
+        DiagnosticsElapsed.Text = formatted;
     }
     private static string FormatElapsed(long milliseconds)
     {
@@ -875,50 +1060,50 @@ public partial class MainPage : ContentPage
     private void RenderRecommendation(JobSnapshot? snapshot)
     {
         var volume = _volume;
-        RecommendationMedia.Text = volume?.SeekPenalty switch
-        {
-            true when volume.TrimEnabled == true => "HDD · TRIM",
-            true => "HDD",
-            false when volume.TrimEnabled == true => "SSD · TRIM",
-            false => "SSD",
-            _ => "UNKNOWN MEDIA"
-        };
+        RecommendationMedia.Text = UiTextFormatter.MediaLabel(volume).ToUpperInvariant();
         int threshold = int.TryParse(MinFragmentsEntry?.Text, NumberStyles.None, CultureInfo.InvariantCulture, out int selectedThreshold) && selectedThreshold >= 2
             ? selectedThreshold : 20;
-        RecommendationThreshold.Text = $"{threshold:N0}+ fragments · not measured";
+        RecommendationThreshold.Text = $"{threshold:N0}+ fragments";
         RecommendationPerformance.Text = "Not measured";
         RecommendationMetadata.Text = "Not measured";
+        RecommendationSnapshots.Text = SnapshotPolicy.DescribeShort(EffectiveSnapshots(volume, CurrentSession));
         RecommendationCulprits.Text = "Analyze to identify them.";
         RecommendationButton.Text = "Analyze now";
         RecommendationButton.IsVisible = true;
         if (volume == null)
         {
             SetRecommendedOperations([]);
+            RecommendationDetailsToggle.IsVisible = false;
+            RecommendationDetailsPanel.IsVisible = false;
             RecommendationTitle.Text = "Select a volume";
-            RecommendationSummary.Text = "Select an NTFS, ReFS, FAT or FAT32 volume before requesting an analysis.";
+            RecommendationSummary.Text = "Select an NTFS, ReFS, FAT or FAT32 volume to begin.";
             RecommendationFragmentation.Text = "Not measured";
             return;
         }
         if (snapshot?.ObservedAt.HasValue != true || snapshot.TotalBytes <= 0)
         {
             SetRecommendedOperations([]);
+            RecommendationDetailsToggle.IsVisible = false;
+            RecommendationDetailsPanel.IsVisible = false;
             RecommendationTitle.Text = "Analyze this volume";
-            RecommendationSummary.Text = $"A scan is required before maintenance can be recommended for this {MediaName(volume).ToLowerInvariant()}.";
+            RecommendationSummary.Text = $"Run an analysis to see recommended maintenance for this {MediaName(volume).ToLowerInvariant()}.";
             RecommendationFragmentation.Text = "Not measured";
             return;
         }
 
+        RecommendationDetailsToggle.IsVisible = true;
+        RecommendationDetailsToggle.Text = RecommendationDetailsPanel.IsVisible ? "Hide details" : "Show details";
         double fragmentedRatio = snapshot.TotalFiles > 0 ? (double)snapshot.FragmentedFiles / snapshot.TotalFiles : 0;
-        RecommendationFragmentation.Text = $"{fragmentedRatio:P1} · {snapshot.FragmentedFiles:N0} / {snapshot.TotalFiles:N0} streams";
+        RecommendationFragmentation.Text = $"{fragmentedRatio:P1} · {snapshot.FragmentedFiles:N0} / {snapshot.TotalFiles:N0} files";
         var thresholdCount = ThresholdCount(snapshot, threshold);
-        RecommendationThreshold.Text = $"{threshold:N0}+ fragments · {(thresholdCount.LowerBound ? "at least " : "")}{thresholdCount.Total:N0} streams ({thresholdCount.Eligible:N0} eligible)";
+        RecommendationThreshold.Text = $"{threshold:N0}+ fragments · {(thresholdCount.LowerBound ? "at least " : "")}{thresholdCount.Total:N0} ({thresholdCount.Eligible:N0} eligible)";
         RecommendationPerformance.Text = ObservedRate(snapshot);
         int mftExtents = snapshot.MftExtents > 0 ? snapshot.MftExtents :
             (snapshot.Files ?? []).FirstOrDefault(file => file.Path.EndsWith("\\$MFT", StringComparison.OrdinalIgnoreCase) && file.Stream.Length == 0)?.Extents ?? 0;
         int fragmentedIndexes = Math.Max(snapshot.FragmentedDirectoryIndexes,
             (snapshot.Files ?? []).Count(file => file.Extents > 1 && file.Stream.EndsWith(":$INDEX_ALLOCATION", StringComparison.Ordinal)));
-        string mft = mftExtents == 0 ? "MFT not reported" : $"MFT {mftExtents:N0} extent{(mftExtents == 1 ? "" : "s")}";
-        RecommendationMetadata.Text = $"{mft} · {fragmentedIndexes:N0} fragmented directory indexes";
+        string mft = mftExtents == 0 ? "MFT not reported" : $"MFT {mftExtents:N0} {(mftExtents == 1 ? "extent" : "extents")}";
+        RecommendationMetadata.Text = $"{mft} · {fragmentedIndexes:N0} fragmented directories";
         RecommendationCulprits.Text = Culprits(snapshot.Files);
 
         var steps = MaintenanceRecommendation.SelectSteps(volume,
@@ -927,41 +1112,40 @@ public partial class MainPage : ContentPage
         RecommendationButton.IsVisible = false;
         if (FileSystemCapabilities.Find(volume.FileSystem) is { UsesDirectoryScan: true } support)
         {
-            RecommendationTitle.Text = $"{volume.FileSystem} maintenance through Windows";
-            RecommendationMetadata.Text = "Filesystem metadata is outside file coverage";
-            RecommendationThreshold.Text = $"{threshold:N0}+ fragments · {thresholdCount.Total:N0} observed streams";
-            RecommendationSummary.Text = support.CoverageDescription + " Windows determines which whole-volume operations are supported; custom placement and file filters require NTFS.";
+            RecommendationTitle.Text = $"{volume.FileSystem} maintenance via Windows";
+            RecommendationMetadata.Text = "Metadata managed by Windows";
+            RecommendationThreshold.Text = $"{threshold:N0}+ fragments · {thresholdCount.Total:N0} files";
+            RecommendationSummary.Text = "Windows handles whole-volume optimization for this filesystem. Choose a suggested step below.";
         }
         else if (volume.SeekPenalty == null)
         {
-            RecommendationTitle.Text = "Use Windows automatic maintenance";
-            RecommendationSummary.Text = "The storage device type is unknown. Windows selects maintenance for the detected media.";
+            RecommendationTitle.Text = "Windows automatic maintenance";
+            RecommendationSummary.Text = "Storage type could not be detected; let Windows choose appropriate maintenance.";
         }
         else if (steps.Any(operation => operation is Operation.OptimizeMft or Operation.DirectoryIndexes or Operation.MinimumWrite))
         {
             RecommendationTitle.Text = volume.SeekPenalty == false ? "Targeted SSD maintenance" : "Targeted HDD maintenance";
             var reasons = new List<string>();
-            if (steps.Contains(Operation.OptimizeMft)) reasons.Add($"The MFT occupies {mftExtents:N0} extents.");
+            if (steps.Contains(Operation.OptimizeMft)) reasons.Add($"MFT has {mftExtents:N0} fragments.");
             if (steps.Contains(Operation.DirectoryIndexes)) reasons.Add($"{fragmentedIndexes:N0} directory indexes are fragmented.");
-            if (steps.Contains(Operation.MinimumWrite)) reasons.Add($"{(thresholdCount.LowerBound ? "At least " : "")}{thresholdCount.Eligible:N0} movable file streams meet the {threshold:N0}-fragment threshold.");
-            reasons.Add("Preview each step to review eligible moves and estimated writes.");
-            if (steps.Contains(Operation.ReTrim)) reasons.Add("Run ReTRIM after relocation to include newly freed space.");
+            if (steps.Contains(Operation.MinimumWrite)) reasons.Add($"{(thresholdCount.LowerBound ? "At least " : "")}{thresholdCount.Eligible:N0} movable files meet the {threshold:N0}-fragment threshold.");
+            if (steps.Contains(Operation.ReTrim)) reasons.Add("Run ReTRIM afterward to release freed space.");
             RecommendationSummary.Text = string.Join(" ", reasons);
         }
         else if (steps.Contains(Operation.ReTrim))
         {
-            RecommendationTitle.Text = "ReTRIM available";
-            RecommendationSummary.Text = "ReTRIM sends free-space information to the storage device. No metadata fragmentation or eligible files at the selected threshold were reported.";
+            RecommendationTitle.Text = "Drive looks healthy · ReTRIM available";
+            RecommendationSummary.Text = "No heavy file or metadata fragmentation was found. ReTRIM can notify the drive of free space.";
         }
         else if (steps.Contains(Operation.Automatic))
         {
-            RecommendationTitle.Text = "Use Windows automatic maintenance";
-            RecommendationSummary.Text = "TRIM support was not reported. Windows selects the available maintenance for this device.";
+            RecommendationTitle.Text = "Windows automatic maintenance";
+            RecommendationSummary.Text = "Let Windows run standard maintenance for this volume.";
         }
         else
         {
-            RecommendationTitle.Text = "No targeted maintenance identified";
-            RecommendationSummary.Text = $"The scan reports no metadata fragmentation or eligible files with at least {threshold:N0} fragments.";
+            RecommendationTitle.Text = "Drive looks healthy";
+            RecommendationSummary.Text = $"No metadata fragmentation or movable files with {threshold:N0}+ fragments were found.";
         }
     }
     private void SetRecommendedOperations(Operation[] operations)
@@ -994,12 +1178,12 @@ public partial class MainPage : ContentPage
     }
     private static string Culprits(FileSummary[]? files)
     {
-        if (files == null || files.Length == 0) return "No fragmented streams reported.";
+        if (files == null || files.Length == 0) return "No fragmented files reported.";
         return string.Join("\n", files.Take(3).Select(file =>
         {
             string path = file.Path + file.Stream;
-            if (path.Length > 48) path = "…" + path[^47..];
-            return $"{path} · {file.Extents:N0} extents · {Format.Bytes(file.Bytes)}";
+            if (path.Length > 44) path = "…" + path[^43..];
+            return $"{path} · {file.Extents:N0} fragments · {Format.Bytes(file.Bytes)}";
         }));
     }
     private static string MediaName(VolumeInfo volume) => volume.SeekPenalty switch { true => "Hard disk", false => "Solid-state drive", _ => "Storage device" };
@@ -1012,6 +1196,8 @@ public partial class MainPage : ContentPage
             DiagnosticsOverlay.IsVisible = false;
             MapCell[]? before = session.CaptureReportLayout ? session.ReportBeforeCells : null;
             session.CaptureReportLayout = false; session.ReportBeforeCells = null;
+            session.LastReportBeforeCells = before;
+            session.LastReportAfterCells = session.Cells.Length > 0 ? session.Cells.ToArray() : null;
             ShowCompletionReport(snapshot, before, session.Cells);
         }
     }
@@ -1106,6 +1292,11 @@ public partial class MainPage : ContentPage
             MinFragmentsEntry.Text = ValueOrDefault(settings.MinimumFragments, "20");
             MinFileSizeEntry.Text = settings.MinimumFileMiB ?? "";
             MaxFileSizeEntry.Text = settings.MaximumFileMiB ?? "";
+            SnapshotModePicker.SelectedIndex = SnapshotModeToIndex(settings.SnapshotMode);
+            ExcludeSviSwitch.IsToggled = settings.ExcludeSystemVolumeInformation;
+            AlignVssSwitch.IsToggled = settings.AlignToVssBlockSize;
+            SnapshotMaxFragmentEntry.Text = ValueOrDefault(settings.SnapshotMaxFragmentMiB, SnapshotPolicy.DefaultMaxFragmentMiB.ToString(CultureInfo.InvariantCulture));
+            UpdateSnapshotModeDescription();
 
             foreach (var item in settings.SelectedPaths ?? [])
                 if (item?.Rule != null) _fileRules.Add(new(item.Rule, item.Directory));
@@ -1133,6 +1324,9 @@ public partial class MainPage : ContentPage
         RenderRuleList(ExclusionRulesList, _exclusionRules, true);
         RenderCompressionRuleList();
         RenderCompressionExtensionList();
+        bool hasCompressionRules = _compressionRules.Count > 0;
+        CompressionSettingsPanel.IsVisible = hasCompressionRules;
+        CompressionSettingsToggle.Text = hasCompressionRules ? "Hide options" : "Show options";
         RefreshScopeSummary();
     }
     private void SaveDesktopSettings()
@@ -1166,7 +1360,11 @@ public partial class MainPage : ContentPage
                 ShrinkBoundaryMiB = BoundaryEntry.Text ?? "",
                 MinimumFragments = MinFragmentsEntry.Text ?? "20",
                 MinimumFileMiB = MinFileSizeEntry.Text ?? "",
-                MaximumFileMiB = MaxFileSizeEntry.Text ?? ""
+                MaximumFileMiB = MaxFileSizeEntry.Text ?? "",
+                SnapshotMode = SelectedSnapshotMode(),
+                ExcludeSystemVolumeInformation = ExcludeSviSwitch.IsToggled,
+                AlignToVssBlockSize = AlignVssSwitch.IsToggled,
+                SnapshotMaxFragmentMiB = SnapshotMaxFragmentEntry.Text ?? SnapshotPolicy.DefaultMaxFragmentMiB.ToString(CultureInfo.InvariantCulture)
             });
         }
         catch (Exception exception)
@@ -1176,6 +1374,66 @@ public partial class MainPage : ContentPage
     }
     private static string ValueOrDefault(string? value, string fallback) => string.IsNullOrWhiteSpace(value) ? fallback : value;
     private void OnSettingsValueChanged(object? sender, EventArgs e) => SaveDesktopSettings();
+    private void OnSnapshotSettingsChanged(object? sender, EventArgs e)
+    {
+        if (_restoringSettings) return;
+        UpdateSnapshotModeDescription();
+        UpdateVolumeActions();
+        RefreshScopeSummary();
+        SaveDesktopSettings();
+    }
+    private SnapshotHandlingMode SelectedSnapshotMode() => SnapshotModePicker?.SelectedIndex switch
+    {
+        1 => SnapshotHandlingMode.Block,
+        2 => SnapshotHandlingMode.Allow,
+        _ => SnapshotHandlingMode.Protect
+    };
+    private static int SnapshotModeToIndex(SnapshotHandlingMode mode) => mode switch
+    {
+        SnapshotHandlingMode.Block => 1,
+        SnapshotHandlingMode.Allow => 2,
+        _ => 0
+    };
+    private SnapshotPolicy CurrentSnapshotPolicy() => new()
+    {
+        Mode = SelectedSnapshotMode(),
+        ExcludeSystemVolumeInformation = ExcludeSviSwitch?.IsToggled ?? true,
+        AlignToVssBlockSize = AlignVssSwitch?.IsToggled ?? true,
+        MaxFragmentBytes = SnapshotMaxFragmentEntry != null && SnapshotMaxFragmentEntry.IsInputValid
+            ? InputBytes(SnapshotMaxFragmentEntry)
+            : SnapshotPolicy.DefaultMaxFragmentMiB * 1024L * 1024
+    };
+    private void UpdateSnapshotModeDescription()
+    {
+        if (SnapshotModeDescription == null) return;
+        SnapshotModeDescription.Text = SelectedSnapshotMode() switch
+        {
+            SnapshotHandlingMode.Block => "Refuses all disk-modifying operations when active Volume Shadow Copies are detected. Analysis and previews remain available.",
+            SnapshotHandlingMode.Allow => "Permits all operations when shadow copies exist and skips the VSS fragment-size cap. Warnings are still shown before and during jobs.",
+            _ => "Allows targeted defragmentation with VSS safeguards (16 KiB alignment and fragment-size cap) and Windows maintenance; blocks high-churn operations while shadow copies exist."
+        };
+    }
+    private static VolumeSnapshotInfo? EffectiveSnapshots(VolumeInfo? volume, VolumeSession? session) =>
+        session?.ObservedSnapshots is { State: not SnapshotDetectionState.Unknown } observed
+            ? observed
+            : volume?.Snapshots is { State: not SnapshotDetectionState.Unknown } discovered
+            ? discovered
+            : session?.ObservedSnapshots ?? volume?.Snapshots;
+    private static VolumeInfo EffectiveVolumeWithSnapshots(VolumeInfo volume, VolumeSession? session) =>
+        EffectiveSnapshots(volume, session) is { } snapshots && !Equals(snapshots, volume.Snapshots)
+            ? volume with { Snapshots = snapshots }
+            : volume;
+    private void UpdateSnapshotStatusDisplay(VolumeInfo? volume, VolumeSession? session)
+    {
+        if (SnapshotVolumeStatus == null) return;
+        if (volume == null)
+        {
+            SnapshotVolumeStatus.Text = "Select a volume to inspect Volume Shadow Copy status.";
+            return;
+        }
+        var info = EffectiveSnapshots(volume, session);
+        SnapshotVolumeStatus.Text = $"{volume.Root}: {SnapshotPolicy.Describe(info)}";
+    }
     private async void OnZoomIn(object? sender, EventArgs e) => await ZoomAt(_map.StartCluster + _map.ClusterCount / 2, true);
     private async void OnZoomOut(object? sender, EventArgs e) => await ZoomAt(_map.StartCluster + _map.ClusterCount / 2, false);
     private void OnResetZoom(object? sender, EventArgs e) => ResetMapView();
@@ -1201,16 +1459,15 @@ public partial class MainPage : ContentPage
     private void UpdateRange(long? previewStart = null)
     {
         long start = previewStart ?? _map.StartCluster, count = _map.ClusterCount, total = _map.TotalClusters;
-        MapRange.Text = total == 0 ? "FULL VOLUME" :
-            $"LCN {start:N0} – {Math.Min(total, start + count) - 1:N0} · {count:N0} CLUSTERS · {total / (double)count:0.#}×{(_map.IsSampled ? " · SAMPLED" : "")}";
+        MapRange.Text = UiTextFormatter.FormatMapRange(start, count, total, _volume?.BytesPerCluster ?? 0, _map.IsSampled);
         bool available = total > 0 && _map.Cells.Length > 0;
         RegionSelectButton.IsEnabled = available;
         ZoomInButton.IsEnabled = available && count > 1;
         ZoomOutButton.IsEnabled = available && count < total;
         ResetMapButton.IsEnabled = available && (count < total || _selectingRegion);
-        MapNavigationHint.Text = _selectingRegion ? "DRAG ACROSS THE MAP TO SELECT A REGION" : count < total
-            ? "DRAG THE MAP OR NAVIGATOR TO PAN · CTRL+SCROLL TO ZOOM"
-            : "ZOOM IN OR SELECT A REGION TO PAN · CTRL+SCROLL TO ZOOM";
+        MapNavigationHint.Text = _selectingRegion ? "Drag across the map to zoom into a region" : count < total
+            ? "Drag map or bar to pan · Ctrl+Scroll to zoom"
+            : "Click any area for files · Ctrl+Scroll to zoom";
     }
     private async Task ZoomAt(long anchor, bool inward)
     {
@@ -1252,7 +1509,7 @@ public partial class MainPage : ContentPage
             if (exception.Message == BrokerProtocol.LayoutUnavailableMessage && session.Snapshot is { IsTerminal: true })
                 session.UnavailableLayoutJobId = jobId;
             if (request == _regionRequest && ReferenceEquals(session, CurrentSession))
-                FooterStatus.Text = _map.IsSampled ? "Showing sampled allocation · analyze again for cluster-level detail." : exception.Message;
+                FooterStatus.Text = _map.IsSampled ? "●  Showing preview zoom · analyze again for detailed zoom" : $"●  {exception.Message}";
         }
     }
     private void ApplyBaseMapWithoutRefresh(VolumeSession session, long total)
@@ -1275,7 +1532,7 @@ public partial class MainPage : ContentPage
     {
         if (!RegionSelectButton.IsEnabled) return;
         _selectingRegion = !_selectingRegion; _map.ClearSelection();
-        RegionSelectButton.Text = _selectingRegion ? "Drag a region…" : "Select region";
+        RegionSelectButton.Text = _selectingRegion ? "Drag region…" : "Select";
         RegionSelectButton.SetDynamicResource(Button.BackgroundColorProperty, _selectingRegion ? "NavSelected" : "ButtonSurface");
         RedrawMap(); UpdateRange();
     }
@@ -1309,7 +1566,7 @@ public partial class MainPage : ContentPage
         _mapGestureStart = _mapGestureCurrent = -1;
         if (_selectingRegion)
         {
-            _map.ClearSelection(); _selectingRegion = false; RegionSelectButton.Text = "Select region";
+            _map.ClearSelection(); _selectingRegion = false; RegionSelectButton.Text = "Select";
             RegionSelectButton.SetDynamicResource(Button.BackgroundColorProperty, "ButtonSurface"); RedrawMap();
             var first = _map.CellRange(Math.Min(start, end)); var last = _map.CellRange(Math.Max(start, end));
             if (first.Length > 0 && last.Length > 0) await LoadRegion(first.Start, last.End - first.Start);
@@ -1324,17 +1581,7 @@ public partial class MainPage : ContentPage
         int index = _map.Hit(x, y);
         _map.SetHover(index, x, y);
         _scheduler.Wake();
-        if (index < 0) { _hoveredMapCell = -1; return; }
-        if (index == _hoveredMapCell) return;
         _hoveredMapCell = index;
-        var range = _map.CellRange(index); var c = _map.Cells[index]; double n = Math.Max(1, c.Clusters);
-        if (c.Unknown > 0)
-        {
-            CellDetail.Text = $"LCN {range.Start:N0}–{range.End - 1:N0} · {c.Unknown:N0} clusters awaiting allocation data";
-            return;
-        }
-        CellDetail.Text = $"LCN {range.Start:N0}–{range.End - 1:N0} · {c.Clusters:N0} clusters · {c.Allocated / n:P0} allocated · {c.Fragmented / n:P0} fragmented · {c.Metadata / n:P0} metadata · {c.Excluded / n:P0} immovable / excluded";
-        if (_map.IsSampled) CellDetail.Text += " · estimated from summary cells";
     }
     private void LeaveMap()
     {
@@ -1372,7 +1619,7 @@ public partial class MainPage : ContentPage
     {
         _mapGestureStart = _mapGestureCurrent = -1;
         _selectingRegion = false;
-        RegionSelectButton.Text = "Select region";
+        RegionSelectButton.Text = "Select";
         RegionSelectButton.SetDynamicResource(Button.BackgroundColorProperty, "ButtonSurface");
         _map.ClearSelection();
         _overview.StartCluster = _map.StartCluster; _overview.ClusterCount = _map.ClusterCount;
@@ -1402,17 +1649,22 @@ public partial class MainPage : ContentPage
     private void RefreshScopeSummary()
     {
         if (ScopeSummary == null) return;
-        string selection = _fileRules.Count == 0 ? "Entire volume" : $"Included files only · {_fileRules.Count:N0} rules";
         int exclusions = _exclusionRules.Count;
         string fragments = string.IsNullOrWhiteSpace(MinFragmentsEntry?.Text) ? "20" : MinFragmentsEntry.Text;
-        string size = (MinFileSizeEntry?.Value ?? 0) == 0 && (MaxFileSizeEntry?.Value ?? 0) == 0 ? "all sizes" : "size-filtered";
-        string compression = _compressionRules.Count == 0 ? "compression none"
-            : $"{_compressionRules.Count:N0} compression targets · {_compressionExcludedExtensions.Count:N0} extensions ignored";
-        ScopeSummary.Text = $"{selection} · {(exclusions == 0 ? "exclusions none" : $"{exclusions:N0} exclusions")} · {compression} · {fragments}-fragment defrag threshold · {size}";
+        bool sizeFiltered = (MinFileSizeEntry?.Value ?? 0) > 0 || (MaxFileSizeEntry?.Value ?? 0) > 0;
+        var details = new List<string>(5);
+        if (exclusions > 0) details.Add($"{exclusions:N0} {(exclusions == 1 ? "exclusion" : "exclusions")}");
+        if (_compressionRules.Count > 0) details.Add($"{_compressionRules.Count:N0} compression {(_compressionRules.Count == 1 ? "rule" : "rules")}");
+        details.Add($"snapshots {SelectedSnapshotMode().ToString().ToLowerInvariant()}");
+        details.Add($"{fragments}+ fragments");
+        if (sizeFiltered) details.Add("size-filtered");
+        ScopeSummary.Text = string.Join(" · ", details);
         EffectiveFileScope.Text = _fileRules.Count == 0
+            ? "Entire volume"
+            : $"Included files only · {_fileRules.Count:N0} {(_fileRules.Count == 1 ? "rule" : "rules")}";
+        SettingsFileScope.Text = _fileRules.Count == 0
             ? "Entire volume · exclusions and file-size limits apply."
-            : $"Included files only · {_fileRules.Count:N0} rules. Other files will not be moved.";
-        SettingsFileScope.Text = EffectiveFileScope.Text;
+            : $"Included files only · {_fileRules.Count:N0} {(_fileRules.Count == 1 ? "rule" : "rules")}. Other files will not be moved.";
         WholeVolumeButton.IsVisible = _fileRules.Count > 0;
         RenderRecommendation(CurrentSession?.LayoutSnapshot);
         UpdateVolumeActions();
@@ -1680,8 +1932,11 @@ public partial class MainPage : ContentPage
             _fileRules.Add(new(rule, false));
             RenderRuleList(FileRulesList, _fileRules, false);
             RefreshScopeSummary();
+            SaveDesktopSettings();
         }
-        CellDetail.Text = row.Path;
+        MapNotice.Text = $"Added to include scope: {row.Path}";
+        MapNotice.IsVisible = true;
+        FileList.SelectedItem = null;
     }
     private async Task ShowClusterFiles(ClusterRange range)
     {
@@ -1689,9 +1944,11 @@ public partial class MainPage : ContentPage
         if (_clusterLookupInProgress) return;
         if (session.Snapshot?.ObservedAt == null)
         {
-            CellDetail.Text = "File details become available when analysis finishes.";
+            MapNotice.Text = "File details become available once analysis completes.";
+            MapNotice.IsVisible = true;
             return;
         }
+        MapNotice.IsVisible = false;
         _clusterLookupInProgress = true;
         _selectedClusterHit = null;
         _clusterFilesAreLive = false;
@@ -1699,19 +1956,19 @@ public partial class MainPage : ContentPage
         ClusterFilesList.ItemsSource = Array.Empty<ClusterHitRow>();
         ClusterFilesList.IsVisible = false;
         ClusterLookupSpinner.IsVisible = ClusterLookupSpinner.IsRunning = true;
-        ClusterTitle.Text = range.Length == 1 ? $"Cluster {range.Start:N0}" : $"Clusters {range.Start:N0}–{range.End - 1:N0}";
-        ClusterSubtitle.Text = "Looking up cluster contents…";
+        ClusterTitle.Text = UiTextFormatter.FormatAreaTitle(range.Start, range.Length, _map.TotalClusters, _volume?.BytesPerCluster ?? 0);
+        ClusterSubtitle.Text = "Finding files in this area…";
         ClusterOverlay.IsVisible = true;
         try
         {
             var region = await _client.LookupClusterFiles(session.JobId, range.Start, range.Length);
             if (!ReferenceEquals(session, CurrentSession) || !ClusterOverlay.IsVisible) return;
-            if (region == null) throw new InvalidOperationException("The worker returned no cluster lookup results.");
+            if (region == null) throw new InvalidOperationException("No file details were returned for this area.");
             _clusterFilesAreLive = region.IsLive;
             ClusterSubtitle.Text = region.FileCount > region.Files.Length
-                ? $"{region.FileCount:N0} streams overlap this range; showing the first {region.Files.Length:N0}."
-                : $"{region.FileCount:N0} streams overlap this range.";
-            if (region.IsLive) ClusterSubtitle.Text += " Current disk contents; the analyzed map may differ. Analyze again to highlight files.";
+                ? $"{region.FileCount:N0} files in this area (showing first {region.Files.Length:N0})."
+                : region.FileCount == 1 ? "1 file in this area." : $"{region.FileCount:N0} files in this area.";
+            if (region.IsLive) ClusterSubtitle.Text += " Showing current disk contents; analyze again to highlight on the map.";
             var rows = region.Files.OrderByDescending(file => file.ClustersInRegion)
                 .Select(file => new ClusterHitRow(file)).ToArray();
             ClusterFilesList.ItemsSource = rows;
@@ -1726,7 +1983,7 @@ public partial class MainPage : ContentPage
             if (ReferenceEquals(session, CurrentSession) && ClusterOverlay.IsVisible)
             {
                 ClusterOverlay.IsVisible = false;
-                await DisplayAlertAsync("Cluster contents unavailable", exception.Message, "Close");
+                await DisplayAlertAsync("Area details unavailable", exception.Message, "Close");
             }
         }
         finally
@@ -1787,19 +2044,18 @@ public partial class MainPage : ContentPage
         _overview.HighlightedRanges = selection?.Ranges ?? [];
         if (selection == null)
         {
-            _map.SetHighlight([]); HighlightedFile.IsVisible = _selectedMapFileId.HasValue;
-            HighlightedFile.Text = "Tracked file is not present in the current layout."; return;
+            _map.SetHighlight([]); HighlightedFileBar.IsVisible = _selectedMapFileId.HasValue;
+            HighlightedFile.Text = "Highlighted file is not present in the current layout."; return;
         }
-        _map.SetHighlight(selection.Ranges); HighlightedFile.IsVisible = true;
-        string stream = selection.Stream.Length == 0 ? "" : selection.Stream;
-        HighlightedFile.Text = $"HIGHLIGHTED · {selection.Path}{stream} · {selection.Clusters:N0} clusters · {Format.Bytes(selection.Bytes)}";
+        _map.SetHighlight(selection.Ranges); HighlightedFileBar.IsVisible = true;
+        HighlightedFile.Text = $"Highlighted: {UiTextFormatter.FormatHighlightedFile(selection)}";
     }
     private void ClearFileHighlight()
     {
         _regionRequest++;
         _selectedMapFileId = null; _selectedMapPath = null; _selectedMapStream = ""; _selectedMapFile = null;
         _map.SetHighlight([]); _overview.HighlightedRanges = [];
-        HighlightedFile.IsVisible = false; RedrawMap(); RedrawOverview();
+        HighlightedFileBar.IsVisible = false; RedrawMap(); RedrawOverview();
     }
     private static bool RangesOverlap(long a, long b, long c, long d) => a < d && c < b;
     private async void OnExport(object? sender, EventArgs e)
@@ -1842,23 +2098,34 @@ public partial class MainPage : ContentPage
         ReportStateBadge.SetDynamicResource(Border.BackgroundProperty, badgeSurface);
         ReportStateBadge.SetDynamicResource(Border.StrokeProperty, badgeLine);
         ReportStateText.SetDynamicResource(Label.TextColorProperty, badgeText);
-        ReportStateText.Text = snapshot.State.ToString().ToUpperInvariant();
-        string operation = Policies.FirstOrDefault(p => p.Operation == snapshot.Operation)?.Name ?? (snapshot.Operation == Operation.Analyze ? "Analysis" : snapshot.Operation.ToString());
+        ReportStateText.Text = UiTextFormatter.StateLabel(snapshot.State).ToUpperInvariant();
+        string operation = UiTextFormatter.OperationName(snapshot.Operation);
         ReportTitle.Text = $"{operation} · {snapshot.Volume}";
         ReportMessage.Text = snapshot.Message;
         ReportMessage.IsVisible = !string.IsNullOrWhiteSpace(snapshot.Message);
+        ReportSnapshots.Text = snapshot.Snapshots == null ? "" : $"Drive snapshots: {SnapshotPolicy.Describe(snapshot.Snapshots)}";
+        ReportSnapshots.IsVisible = snapshot.Snapshots != null;
         ReportElapsed.Text = TimeSpan.FromMilliseconds(snapshot.ElapsedMilliseconds).ToString(@"hh\:mm\:ss");
 
         int before = snapshot.InitialFragmentedFiles, after = snapshot.FragmentedFiles;
-        ReportFragmented.Text = $"{before:N0} → {after:N0}";
-        ReportFragmentedDelta.Text = after < before ? $"{before - after:N0} fewer ({(before - after) * 100.0 / before:0.#}%)"
+        ReportFragmented.Text = snapshot.Operation == Operation.Analyze ? $"{after:N0}" : $"{before:N0} → {after:N0}";
+        ReportFragmentedDelta.Text = snapshot.Operation == Operation.Analyze
+            ? (snapshot.TotalFiles > 0 ? $"{(double)after / snapshot.TotalFiles:P1} of {snapshot.TotalFiles:N0} files" : "Observed")
+            : after < before ? $"{before - after:N0} fewer ({(before - after) * 100.0 / before:0.#}%)"
             : after > before ? $"{after - before:N0} more" : "Unchanged";
-        ReportFragmentedDelta.SetDynamicResource(Label.TextColorProperty, after < before ? "Accent" : after > before ? "DangerText" : "Muted");
+        ReportFragmentedDelta.SetDynamicResource(Label.TextColorProperty,
+            snapshot.Operation == Operation.Analyze ? "Muted" : after < before ? "Accent" : after > before ? "DangerText" : "Muted");
         ReportCompletedHero.Text = CompletedMovesLabel(snapshot);
-        ReportCompletedSub.Text = $"of {snapshot.PlannedMoves:N0} planned";
+        ReportCompletedSub.Text = snapshot.PlannedMoves > 0 ? $"of {snapshot.PlannedMoves:N0} planned" : "No moves required";
         ReportRelocatedHero.Text = Format.Bytes(snapshot.BytesMoved);
+
+        bool showSaved = snapshot.CompressionFilesChanged > 0 || snapshot.CompressionBytesSaved != 0;
+        ReportSavedCard.IsVisible = showSaved;
+        ReportHeroGrid.ColumnDefinitions = showSaved ? Columns("*,*,*,*") : Columns("*,*,*");
         ReportSavedHero.Text = Format.StorageDelta(snapshot.CompressionBytesSaved);
 
+        ReportDetailsPanel.IsVisible = false;
+        ReportDetailsToggle.Text = "Show details";
         ReportPlanned.Text = snapshot.PlannedMoves.ToString("N0");
         ReportAttempted.Text = snapshot.AttemptedMoves.ToString("N0");
         ReportVerified.Text = snapshot.VerifiedMoves.ToString("N0");
@@ -1869,6 +2136,9 @@ public partial class MainPage : ContentPage
         ReportFragmentedBefore.Text = before.ToString("N0");
         ReportFragmentedAfter.Text = after.ToString("N0");
 
+        bool showCompressionDetails = showSaved || snapshot.CompressionFilesSkipped > 0 || snapshot.CompressionFilesFailed > 0 ||
+            snapshot.CompressionObservedAt.HasValue || snapshot.CompressedFileCount > 0;
+        ReportCompressionCard.IsVisible = showCompressionDetails;
         ReportCompressionChanged.Text = $"{snapshot.CompressionFilesChanged:N0} files";
         ReportCompressionSkipped.Text = $"{snapshot.CompressionFilesSkipped:N0} files";
         ReportCompressionFailed.Text = $"{snapshot.CompressionFilesFailed:N0} files";
@@ -1895,7 +2165,7 @@ public partial class MainPage : ContentPage
         {
             var jobs = (await _client.Send(new("list"))).Jobs ?? [];
             if (jobs.Length == 0) { await DisplayAlertAsync("Activity", "No jobs have been submitted.", "Close"); return; }
-            string[] titles = jobs.Take(30).Select(j => $"{j.UpdatedAt.ToLocalTime():MM-dd HH:mm} · {j.Volume} · {j.Operation} · {j.State} · {j.Id.ToString()[..6]}").ToArray();
+            string[] titles = jobs.Take(30).Select(j => UiTextFormatter.FormatHistoryEntry(j.UpdatedAt, j.Volume, j.Operation, j.State)).ToArray();
             string? choice = await DisplayActionSheetAsync("Select a job to inspect", "Close", null, titles);
             int index = Array.IndexOf(titles, choice);
             if (index >= 0)
@@ -1942,7 +2212,10 @@ public partial class MainPage : ContentPage
         public JobSnapshot? LayoutSnapshot { get; set; }
         public bool CaptureReportLayout { get; set; }
         public MapCell[]? ReportBeforeCells { get; set; }
+        public MapCell[]? LastReportBeforeCells { get; set; }
+        public MapCell[]? LastReportAfterCells { get; set; }
         public JobSnapshot? CompressionSnapshot { get; set; }
+        public VolumeSnapshotInfo? ObservedSnapshots { get; set; }
         public MapCell[] Cells { get; set; } = [];
         public FileRow[]? Files { get; set; }
         public CompressedFileRow[]? CompressedFiles { get; set; }
@@ -1955,8 +2228,7 @@ public partial class MainPage : ContentPage
     {
         public string DisplayPath => File.Path + File.Stream;
         public string BytesLabel => File.Bytes < 0 ? "Unavailable" : Format.Bytes(File.Bytes);
-        public string ClusterLabel => File.Clusters < 0 ? $"{File.ClustersInRegion:N0} in range" : File.ClustersInRegion == File.Clusters
-            ? $"{File.Clusters:N0} clusters" : $"{File.ClustersInRegion:N0} / {File.Clusters:N0}";
+        public string FragmentsLabel => UiTextFormatter.FormatFragments(File.Extents);
         public string Status => File.Status;
     }
     private sealed record PolicyOption(string Icon, string Name, string Description, Operation Operation);

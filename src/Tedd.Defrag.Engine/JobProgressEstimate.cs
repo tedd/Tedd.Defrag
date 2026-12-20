@@ -12,6 +12,7 @@ internal static class JobProgressEstimate
             or Operation.Modified or Operation.Extension or Operation.DirectoryLocality;
         long clusters = 0;
         long boundary = request.ShrinkBoundaryBytes / layout.Volume.BytesPerCluster;
+        long snapshotMaxFragmentClusters = SnapshotPolicy.MaxFragmentClusters(request, layout.Volume);
         var table = layout.Table;
         for (int index = 0; index < table.Count; index++)
         {
@@ -28,6 +29,7 @@ internal static class JobProgressEstimate
             foreach (var extent in table.GetExtents(index))
             {
                 if (extent.IsSparse) continue;
+                if (snapshotMaxFragmentClusters > 0 && extent.Length >= snapshotMaxFragmentClusters) continue;
                 clusters = checked(clusters + (request.Operation == Operation.PrepareShrink
                     ? Math.Max(0, extent.End - Math.Max(extent.Lcn, boundary)) : extent.Length));
             }

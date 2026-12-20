@@ -53,6 +53,7 @@ Release builds check GitHub Releases for a newer stable version when the applica
 | Constraints | Per-entry path, wildcard, glob, or regular-expression exclusions; selected objects only; file size and fragment-count filters; optional relocation-byte/time budgets; supporting relocations stay within path and size scope |
 | Compression | Per-file or recursive-folder NTFS targets selected by path, wildcard, glob, or regular expression; extension exclusions; NONE, XPRESS 4K/8K/16K, LZX, or try-all-and-retain-smallest; post-scan size and savings inventory |
 | Maintenance | Windows ReTRIM, automatic optimization and whole-volume Windows defrag on NTFS/ReFS/FAT where supported; slab consolidation on NTFS/ReFS; bounded NTFS virtual-disk pre-zeroing with delete-on-close files |
+| Drive snapshots | Volume Shadow Copy (VSS) detection via WMI (`Win32_ShadowCopy`/`Win32_ShadowStorage`) with read-only VolSnap IOCTL fallback; configurable `Protect`, `Block`, or `Allow` policy; automatic `System Volume Information` exclusion, 16 KiB VSS block alignment, and 64 MiB fragment-size preservation in `Protect` mode |
 | Metadata | Movable MFT data and directory-index targets through supported filesystem APIs; incomplete or unsupported streams remain constrained |
 | Visualization | Layered allocation/fragmentation/metadata/exclusion/activity counts; bounded drawing surface; zoom, cell inspection, live progress and JSON reports |
 | Jobs | Queue and persistent history, pause/resume/cancel, per-volume exclusion, shared-storage arbitration, conservative unknown topology, manual resource groups |
@@ -101,6 +102,7 @@ Tedd.Defrag.Cli.exe optimize D: --cpu 20 --memory 512 --io 16 --affinity 0xF0 --
 Tedd.Defrag.Cli.exe optimize D: --preset performance --compression-workers 0 --scan-workers 0 --planning-workers 0 --move-queue 16 --wait
 Tedd.Defrag.Cli.exe trim D: --execute --wait
 Tedd.Defrag.Cli.exe optimize D: --policy WindowsDefrag --execute --wait
+Tedd.Defrag.Cli.exe optimize C: --snapshot-mode protect --snapshot-max-fragment-mib 64 --execute --wait
 Tedd.Defrag.Cli.exe jobs list --json
 Tedd.Defrag.Cli.exe jobs pause <id>
 Tedd.Defrag.Cli.exe jobs resume <id>

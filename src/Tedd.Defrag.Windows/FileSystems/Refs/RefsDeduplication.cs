@@ -38,7 +38,7 @@ public static unsafe class RefsDeduplication
         long chunkBytes = checked(clusterSize * chunkClusters);
         if (chunkBytes >= uint.MaxValue) throw new ArgumentOutOfRangeException(nameof(request), "Deduplication chunk size must be less than 4 GiB.");
 
-        var rules = new PathRules(request.SelectedPaths, request.Exclusions);
+        var rules = PathRules.ForJob(request);
         var warnings = new List<string>();
         var watch = Stopwatch.StartNew();
 
@@ -460,7 +460,12 @@ public static unsafe class RefsDeduplication
                 try
                 {
                     if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) continue;
-                    if (entry is DirectoryInfo dir) { OpenDir(dir); continue; }
+                    if (entry is DirectoryInfo dir)
+                    {
+                        if (!(request.Snapshots.ExcludeSystemVolumeInformation && PathRules.IsSystemVolumeInformationPath(dir.FullName)))
+                            OpenDir(dir);
+                        continue;
+                    }
                     if (!rules.IsSelected(entry.FullName) || rules.IsExcluded(entry.FullName)) continue;
                     long size = ((FileInfo)entry).Length;
                     if (size <= 0) continue;

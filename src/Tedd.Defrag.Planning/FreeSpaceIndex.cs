@@ -362,7 +362,8 @@ public sealed class FreeSpaceIndex : IDisposable
         }
         Add(start, length);
     }
-    public long FindFirstFit(long length, long before = long.MaxValue, long after = 0) => Find(_root, length, before, after);
+    public long FindFirstFit(long length, long before = long.MaxValue, long after = 0, int alignment = 1) =>
+        alignment <= 1 ? Find(_root, length, before, after) : FindAligned(_root, length, before, after, alignment);
     /// <summary>Start of the largest free run inside [after, before), clipped to those bounds, or -1.</summary>
     public long FindLargest(long before, long after, out long length)
     {
@@ -421,6 +422,21 @@ public sealed class FreeSpaceIndex : IDisposable
         long start = Math.Max(after, node.Start);
         if (start <= before - length && start <= node.Start + node.Length - length) return start;
         return Find(node.Right, length, before, after);
+    }
+    private long FindAligned(int n, long length, long before, long after, int alignment)
+    {
+        if (n == 0 || length <= 0 || _nodes[n].Max < length) return -1;
+        var node = _nodes[n];
+        if (node.Start >= before) return FindAligned(node.Left, length, before, after, alignment);
+        if (node.Start + node.Length <= after) return FindAligned(node.Right, length, before, after, alignment);
+        long candidate = FindAligned(node.Left, length, before, after, alignment);
+        if (candidate >= 0) return candidate;
+        long start = Math.Max(after, node.Start);
+        long rem = start % alignment;
+        long aligned = rem == 0 ? start : start <= long.MaxValue - alignment ? start + (alignment - rem) : long.MaxValue;
+        long end = Math.Min(before, node.Start + node.Length);
+        if (end >= length && aligned <= end - length) return aligned;
+        return FindAligned(node.Right, length, before, after, alignment);
     }
     public void Dispose()
     {

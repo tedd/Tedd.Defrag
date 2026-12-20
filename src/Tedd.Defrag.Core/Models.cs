@@ -79,7 +79,8 @@ public sealed record FileLayout(ulong FileId, string Path, string StreamName, St
         StreamFlags.ReparsePoint | StreamFlags.Incomplete | StreamFlags.HardLinked | StreamFlags.Excluded | StreamFlags.Resident | StreamFlags.AnalysisOnly)) == 0;
 }
 public sealed record VolumeInfo(string Id, string Root, string Label, string FileSystem, long SizeBytes, long FreeBytes,
-    int BytesPerCluster, bool? SeekPenalty, bool? TrimEnabled, string[] Resources, string TopologyConfidence);
+    int BytesPerCluster, bool? SeekPenalty, bool? TrimEnabled, string[] Resources, string TopologyConfidence,
+    VolumeSnapshotInfo? Snapshots = null);
 
 public sealed record VolumeLayout(VolumeInfo Volume, long TotalClusters, byte[] Bitmap, FileTable Table,
     DateTimeOffset ObservedAt, long RecordsScanned, long RecordsSkipped, bool Complete, string[] Warnings,
@@ -136,6 +137,7 @@ public sealed record JobRequest
     public bool VerifyDeduplicationMatches { get; init; } = true;
     public int DeduplicationChunkClusters { get; init; } = 1;
     public ResourcePolicy Resources { get; init; } = ResourcePolicy.Performance;
+    public SnapshotPolicy Snapshots { get; init; } = SnapshotPolicy.Default;
     public long MaxMoveBytes { get; init; }
     public int MaxMinutes { get; init; }
     public int MinimumFragments { get; init; } = 20;
@@ -153,6 +155,8 @@ public sealed record JobRequest
     {
         if (LegacySimulation) throw new NotSupportedException("Simulation jobs are no longer supported. Create a new job for a real volume.");
         Resources.Validate();
+        if (Snapshots is null) throw new ArgumentException("Snapshot policy is required.");
+        Snapshots.Validate();
         if (string.IsNullOrWhiteSpace(Volume)) throw new ArgumentException("Select an available volume.");
         if (Id == Guid.Empty) throw new ArgumentException("The job identifier is missing.");
         if (!Enum.IsDefined(Operation)) throw new ArgumentException("Select a supported operation.");
@@ -210,7 +214,8 @@ public sealed record JobSnapshot(Guid Id, string Volume, Operation Operation, Jo
     long CompressionBytesTotal = 0, long CompressionBytesProcessed = 0, long CompressionBytesWaiting = 0,
     string? CompressionStatus = null, string? CompressionCurrentPath = null,
     double? TotalProgress = null, DateTimeOffset? CompressionObservedAt = null,
-    DeduplicationStatistics? Deduplication = null, int? CompletedMoves = null)
+    DeduplicationStatistics? Deduplication = null, int? CompletedMoves = null,
+    VolumeSnapshotInfo? Snapshots = null)
 {
     public bool IsTerminal => State is JobState.Completed or JobState.Partial or JobState.Cancelled or JobState.Failed or JobState.Interrupted;
     public JobSnapshot Transition(JobState state, string message)

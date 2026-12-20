@@ -28,6 +28,7 @@ public partial class MainPage
             (MinFragmentsEntry, "Minimum fragments", InputBounds.Fragments),
             (MinFileSizeEntry, "Minimum file size", InputBounds.MiB),
             (MaxFileSizeEntry, "Maximum file size", InputBounds.MiB),
+            (SnapshotMaxFragmentEntry, "Snapshot max fragment size", InputBounds.MiB),
             (ParallelEntry, "Concurrent volumes", InputBounds.ConcurrentVolumes)
         };
         foreach (var (entry, name, bounds) in definitions)
@@ -70,6 +71,9 @@ public partial class MainPage
                 MinFileSizeEntry.HasValidNumber && MaxFileSizeEntry.HasValidNumber &&
                 !InputBounds.SizeRangeIsValid(MinFileSizeEntry.Value, MaxFileSizeEntry.Value)
                     ? $"Use 0 for unlimited, or at least {MinFileSizeEntry.Value:N0} MiB." : null);
+            bool protectSnapshots = SelectedSnapshotMode() == SnapshotHandlingMode.Protect;
+            AlignVssSwitch.IsEnabled = protectSnapshots;
+            SnapshotMaxFragmentEntry.IsEnabled = protectSnapshots;
             SaveConcurrencyButton.IsEnabled = ParallelEntry.IsInputValid;
         }
         finally { updatingInputs = false; }

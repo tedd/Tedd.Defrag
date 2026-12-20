@@ -30,7 +30,9 @@ public sealed class LayoutPlanner
                         : "Destination reservations are serial; each destination is unique and source space is retained until the batch finishes."));
             lastReport = watch.ElapsedMilliseconds;
         }
-        var rules = new PathRules(request.SelectedPaths, request.Exclusions);
+        var rules = PathRules.ForJob(request);
+        long snapshotMaxFragmentClusters = SnapshotPolicy.MaxFragmentClusters(request, layout.Volume);
+        int vssAlignment = SnapshotPolicy.AlignmentClusters(request, layout.Volume);
 
         if (request.Operation == Operation.Pack)
         {
@@ -73,6 +75,7 @@ public sealed class LayoutPlanner
         using var freeOwner = retainFreeSpace ? null : free;
         long remaining = request.MaxMoveBytes == 0 ? long.MaxValue : request.MaxMoveBytes / layout.Volume.BytesPerCluster;
         long chunk = Math.Max(1, 16L * 1024 * 1024 / layout.Volume.BytesPerCluster);
+        if (vssAlignment > 1 && chunk >= vssAlignment) chunk = (chunk / vssAlignment) * vssAlignment;
         // A failed move adds a barrier that fixed goals may overlap. Re-plan around it
         // from the cached order rather than retiring every dependent goal in turn.
         RelocationPlanningState? previousPlan = null;
@@ -351,6 +354,7 @@ public sealed class LayoutPlanner
                             foreach (var extent in extents)
                             {
                                 if (extent.Lcn == anchor + extent.Vcn) continue;
+                                if (snapshotMaxFragmentClusters > 0 && extent.Length >= snapshotMaxFragmentClusters) { fits = false; break; }
                                 if (!free.Contains(anchor + extent.Vcn, extent.Length)) { fits = false; break; }
                                 required += (extent.Length - 1) / chunk + 1;
                             }
@@ -368,6 +372,7 @@ public sealed class LayoutPlanner
                             foreach (var extent in extents)
                             {
                                 if (extent.Lcn == anchor + extent.Vcn) continue;
+                                if (snapshotMaxFragmentClusters > 0 && extent.Length >= snapshotMaxFragmentClusters) { fits = false; break; }
                                 if (!free.Contains(anchor + extent.Vcn, extent.Length)) { fits = false; break; }
                                 required += (extent.Length - 1) / chunk + 1;
                             }
@@ -393,7 +398,13 @@ public sealed class LayoutPlanner
                 }
                 else if (total <= remaining)
                 {
-                    long target = free.FindFirstFit(total);
+                    if (snapshotMaxFragmentClusters > 0 && HasExtentAtOrAbove(extents, snapshotMaxFragmentClusters))
+                    {
+                        blocked++;
+                        continue;
+                    }
+                    long target = vssAlignment > 1 ? free.FindFirstFit(total, alignment: vssAlignment) : free.FindFirstFit(total);
+                    if (target < 0 && vssAlignment > 1) target = free.FindFirstFit(total);
                     long requiredMoves = 0;
                     foreach (var extent in extents) requiredMoves += (extent.Length - 1) / chunk + 1;
                     if (target < 0) { blocked++; continue; }
@@ -433,7 +444,8 @@ public sealed class LayoutPlanner
                 if ((position & 1023) == 0) Checkpoint();
                 int fileIndex = order[position];
                 ref readonly FileEntry file = ref table[fileIndex];
-                if (file.Fragmented && file.Movable && !rules.IsExcluded(table, fileIndex) && session?.BlockedFiles.Contains(file.FileId) != true)
+                if (file.Fragmented && file.Movable && !rules.IsExcluded(table, fileIndex) && session?.BlockedFiles.Contains(file.FileId) != true &&
+                    CanDefragmentUnderSnapshotCap(table.GetExtents(fileIndex), snapshotMaxFragmentClusters))
                 { fragmentedTarget = true; break; }
             }
         if (fragmentedTarget)
@@ -441,7 +453,8 @@ public sealed class LayoutPlanner
             // A lack of whole-file free ranges does not make a fragmented stream
             // immovable. Preserve its largest feasible anchor and clear blockers.
             var relocation = new RelocationPlanningState(layout, order, orderCount, free, rules,
-                session?.BlockedFiles, Checkpoint, request, previousPlan);
+                session?.BlockedFiles, Checkpoint, request, previousPlan,
+                snapshotMaxFragmentClusters: snapshotMaxFragmentClusters, vssAlignment: vssAlignment);
             if (session != null) session.RelocationPlan = relocation;
             return RelocationBatch(relocation);
         }
@@ -497,6 +510,29 @@ public sealed class LayoutPlanner
         return highest;
     }
     private static double Score(in FileEntry f) => (f.Extents.Count - 1d) / Math.Max(1, f.Size);
+
+    internal static bool HasExtentAtOrAbove(ReadOnlySpan<Extent> extents, long maxFragmentClusters)
+    {
+        if (maxFragmentClusters <= 0) return false;
+        foreach (var extent in extents)
+            if (!extent.IsSparse && extent.Length >= maxFragmentClusters) return true;
+        return false;
+    }
+
+    internal static bool CanDefragmentUnderSnapshotCap(ReadOnlySpan<Extent> extents, long maxFragmentClusters)
+    {
+        if (maxFragmentClusters <= 0) return true;
+        long? requiredAnchor = null;
+        foreach (var extent in extents)
+        {
+            if (extent.IsSparse || extent.Length < maxFragmentClusters) continue;
+            long anchor = extent.Lcn - extent.Vcn;
+            if (anchor < 0) return false;
+            if (requiredAnchor == null) requiredAnchor = anchor;
+            else if (requiredAnchor.Value != anchor) return false;
+        }
+        return true;
+    }
 
     private sealed class DescendingPhysicalExtentComparer : IComparer<Extent>
     {

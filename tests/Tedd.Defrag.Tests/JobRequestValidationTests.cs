@@ -54,4 +54,29 @@ public sealed class JobRequestValidationTests
         Assert.Contains("Maximum file size must be at least the minimum file size", error.Message);
         (request with { MaximumFileBytes = 0 }).Validate();
     }
+
+    [Fact]
+    public void SnapshotPolicyValidatesModeAndMaxFragmentSize()
+    {
+        var invalidSize = new JobRequest { Volume = @"V:\", Snapshots = new SnapshotPolicy { MaxFragmentBytes = -1 } };
+        Assert.Throws<ArgumentException>(invalidSize.Validate);
+
+        var invalidMode = new JobRequest { Volume = @"V:\", Snapshots = new SnapshotPolicy { Mode = (SnapshotHandlingMode)99 } };
+        Assert.Throws<ArgumentException>(invalidMode.Validate);
+
+        var valid = new JobRequest
+        {
+            Volume = @"V:\",
+            Snapshots = new SnapshotPolicy
+            {
+                Mode = SnapshotHandlingMode.Protect,
+                ExcludeSystemVolumeInformation = true,
+                AlignToVssBlockSize = true,
+                MaxFragmentBytes = 64L * 1024 * 1024
+            }
+        };
+        var restored = JsonSerializer.Deserialize<JobRequest>(JsonSerializer.Serialize(valid, JobStore.Json), JobStore.Json)!;
+        restored.Validate();
+        Assert.Equal(valid.Snapshots, restored.Snapshots);
+    }
 }

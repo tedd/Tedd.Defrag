@@ -30,7 +30,7 @@ internal static class Program
             {
                 var volumes = VolumeDiscovery.List();
                 if (json) PrintJson(volumes);
-                else foreach (var v in volumes) Console.WriteLine($"{v.Root,-5} {v.Label,-22} {v.FileSystem,-8} {Format.Bytes(v.SizeBytes),12}  {Format.Bytes(v.FreeBytes),12} free  trim={v.TrimEnabled?.ToString() ?? "unknown"}  {string.Join(',', v.Resources)}");
+                else foreach (var v in volumes) Console.WriteLine($"{v.Root,-5} {v.Label,-22} {v.FileSystem,-8} {Format.Bytes(v.SizeBytes),12}  {Format.Bytes(v.FreeBytes),12} free  trim={v.TrimEnabled?.ToString() ?? "unknown"}  snapshots={SnapshotPolicy.DescribeShort(v.Snapshots)}  {string.Join(',', v.Resources)}");
                 return 0;
             }
             if (command == "jobs")
@@ -154,7 +154,22 @@ internal static class Program
             IoMiBPerSecond = args.Int("io", resources.IoMiBPerSecond), AffinityMask = Convert.ToUInt64(args.Get("affinity", "0").Replace("0x", "", StringComparison.OrdinalIgnoreCase), 16),
             IdleOnly = args.Has("idle-only") || resources.IdleOnly, AcOnly = !args.Has("allow-battery") && resources.AcOnly, Background = !args.Has("foreground") && resources.Background };
         string[] extensionArguments = args.All("compress-exclude-ext").SelectMany(CompressionFileTypes.ParseList).ToArray();
+        SnapshotHandlingMode snapshotMode = args.Get("snapshot-mode", "protect").ToLowerInvariant() switch
+        {
+            "protect" => SnapshotHandlingMode.Protect,
+            "block" => SnapshotHandlingMode.Block,
+            "allow" => SnapshotHandlingMode.Allow,
+            _ => throw new ArgumentException("Unknown snapshot mode. Use protect, block, or allow.")
+        };
+        var snapshotPolicy = new SnapshotPolicy
+        {
+            Mode = snapshotMode,
+            ExcludeSystemVolumeInformation = !args.Has("include-svi"),
+            AlignToVssBlockSize = !args.Has("no-vss-align"),
+            MaxFragmentBytes = checked(args.Long("snapshot-max-fragment-mib", SnapshotPolicy.DefaultMaxFragmentMiB) * 1024 * 1024)
+        };
         return new() { Volume = volume, Operation = operation, Preview = !args.Has("execute"), Resources = resources,
+            Snapshots = snapshotPolicy,
             SelectedPaths = [.. args.All("path").Concat(args.All("file")).Concat(args.All("folder")).Select(pattern => new PathRule(pattern)),
                 .. args.All("wildcard").Select(pattern => new PathRule(pattern, PathRuleKind.Wildcard)),
                 .. args.All("glob").Select(pattern => new PathRule(pattern, PathRuleKind.Glob)),
@@ -226,6 +241,10 @@ internal static class Program
                     {
                         Console.WriteLine($"Deduplication    {d.Progress,6:P0}  {d.ClustersDeduplicated:N0} clusters deduped ({Format.Bytes(d.BytesSaved)} saved) · {Format.Bytes((long)d.BytesPerSecond)}/s · {d.ClustersPerSecond:N0} clusters/s · {d.FilesPerSecond:N1} files/s · {d.FilesProcessed:N0}/{d.FilesTotal:N0} files · verify={(d.VerifiedByteByByte ? "on" : "off")} (mismatches: {d.HashCollisions:N0})");
                     }
+                    if (!json && !events && snapshot.Snapshots is { HasSnapshots: true } activeSnapshots)
+                    {
+                        Console.WriteLine($"Snapshots                 {SnapshotPolicy.Describe(activeSnapshots)}");
+                    }
                     return snapshot.State switch { JobState.Failed or JobState.Interrupted => 1, JobState.Cancelled => 130, JobState.Partial => 3, _ => 0 };
                 }
                 await Task.Delay(300, cts.Token);
@@ -280,6 +299,10 @@ internal static class Program
         --idle-only --allow-battery --foreground
         --budget-mib 0 --minutes 0 --allow-ssd   0 means unlimited
         --min-fragments 20 --min-file-mib 0 --max-file-mib 0
+        --snapshot-mode protect|block|allow    VSS snapshot handling (default: protect)
+        --snapshot-max-fragment-mib 64         In protect mode, preserve extents >= N MiB (0 = unlimited)
+        --no-vss-align                         Disable 16 KiB VolSnap destination alignment in protect mode
+        --include-svi                          Do not automatically exclude System Volume Information
         --no-update-check       Skip the automatic GitHub release check for this run
         --boundary-mib <n>     PrepareShrink boundary
 
@@ -307,7 +330,7 @@ internal sealed class Arguments
     public List<string> Positionals { get; } = [];
     public Arguments(string[] args)
     {
-        string[] flags = ["json", "events", "wait", "execute", "idle-only", "allow-battery", "foreground", "allow-ssd", "confirm-virtual-zero", "shared", "no-shared", "help", "version", "no-update-check"];
+        string[] flags = ["json", "events", "wait", "execute", "idle-only", "allow-battery", "foreground", "allow-ssd", "confirm-virtual-zero", "shared", "no-shared", "help", "version", "no-update-check", "defer-move-verification", "dedupe", "no-dedupe-verify", "no-vss-align", "include-svi"];
         for (int i = 0; i < args.Length; i++)
         {
             if (args[i].Equals("--demo", StringComparison.OrdinalIgnoreCase) || args[i].StartsWith("--demo=", StringComparison.OrdinalIgnoreCase))

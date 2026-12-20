@@ -70,7 +70,7 @@ internal sealed class DirectoryScanner
         Action<ScanMapUpdate>? mapProgress = null)
     {
         var table = new FileTable(root);
-        var rules = new PathRules(request.SelectedPaths, request.Exclusions);
+        var rules = PathRules.ForJob(request);
         bool hasExclusions = rules.HasExclusions;
         int workers = WorkerPolicy.DirectoryScanWorkers(request.Resources);
         var activity = new WorkerActivity();

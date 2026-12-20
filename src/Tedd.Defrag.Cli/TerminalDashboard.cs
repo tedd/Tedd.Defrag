@@ -102,8 +102,10 @@ internal sealed class TerminalDashboard : UIElement
         Text(3, 1, "▦  TEDD / DEFRAG", Accent); Text(Math.Max(25, w - 31), 1, $".NET 11 / {_volumeInfo.FileSystem}", Muted);
         Text(3, 3, "Storage, in perspective.", White);
         Text(3, 5, $"{_volume}   {snapshot?.State.ToString() ?? "Ready"}   {snapshot?.Message ?? "Press A to analyze this volume"}", Muted);
-        Text(3, 7, snapshot?.ObservedAt == null ? $"Awaiting analysis     {Format.Bytes(_volumeInfo.FreeBytes)} free of {Format.Bytes(_volumeInfo.SizeBytes)}" :
-            $"{snapshot.TotalFiles:N0} streams     {snapshot.FragmentedFiles:N0} fragmented     {Format.Bytes(snapshot.BytesMoved)} moved     {Format.Bytes(snapshot.FreeBytes)} free", Accent);
+        var snapInfo = snapshot?.Snapshots ?? _volumeInfo.Snapshots;
+        string snapText = snapInfo is { HasSnapshots: true } ? $"     snapshots: {SnapshotPolicy.DescribeShort(snapInfo)}" : "";
+        Text(3, 7, snapshot?.ObservedAt == null ? $"Awaiting analysis     {Format.Bytes(_volumeInfo.FreeBytes)} free of {Format.Bytes(_volumeInfo.SizeBytes)}{snapText}" :
+            $"{snapshot.TotalFiles:N0} streams     {snapshot.FragmentedFiles:N0} fragmented     {Format.Bytes(snapshot.BytesMoved)} moved     {Format.Bytes(snapshot.FreeBytes)} free{snapText}", Accent);
         Text(3, 9, "VOLUME ALLOCATION MAP                                      Logical clusters →", Muted);
         int columns = Math.Max(1, (w - 6) / 2), rows = Math.Max(1, h - 17);
         var map = snapshot?.Map;
