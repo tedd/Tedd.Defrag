@@ -281,7 +281,7 @@
               <Label Text="JOB TOTALS" Style="{StaticResource Caption}" TextColor="{DynamicResource Accent}" />
               <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="12">
                 <Label Text="Moves planned" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="DiagnosticsPlanned" Grid.Column="1" Text="0" FontSize="11" HorizontalTextAlignment="End" />
-                <Label Grid.Row="1" Text="Moves verified" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="DiagnosticsVerified" Grid.Row="1" Grid.Column="1" Text="0" FontSize="11" HorizontalTextAlignment="End" />
+                <Label Grid.Row="1" Text="Moves completed" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="DiagnosticsCompleted" Grid.Row="1" Grid.Column="1" Text="0" FontSize="11" HorizontalTextAlignment="End" />
                 <Label Grid.Row="2" Text="Unable to move" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="DiagnosticsFailed" Grid.Row="2" Grid.Column="1" Text="0" FontSize="11" HorizontalTextAlignment="End" />
                 <Label Grid.Row="3" Text="Data relocated" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="DiagnosticsRelocated" Grid.Row="3" Grid.Column="1" Text="0 B" FontSize="11" HorizontalTextAlignment="End" />
               </Grid>
@@ -340,7 +340,7 @@
           <ScrollView Grid.Row="1"><VerticalStackLayout Spacing="12">
             <Grid ColumnDefinitions="*,*,*,*" ColumnSpacing="12">
               <Border Style="{StaticResource Card}" Padding="14"><VerticalStackLayout Spacing="4"><Label Text="FRAGMENTED STREAMS" Style="{StaticResource Caption}" FontSize="9" /><Label x:Name="ReportFragmented" FontSize="20" FontFamily="OpenSansSemibold" /><Label x:Name="ReportFragmentedDelta" FontSize="10" TextColor="{DynamicResource Muted}" /></VerticalStackLayout></Border>
-              <Border Grid.Column="1" Style="{StaticResource Card}" Padding="14"><VerticalStackLayout Spacing="4"><Label Text="VERIFIED MOVES" Style="{StaticResource Caption}" FontSize="9" /><Label x:Name="ReportVerifiedHero" FontSize="20" FontFamily="OpenSansSemibold" /><Label x:Name="ReportVerifiedSub" FontSize="10" TextColor="{DynamicResource Muted}" /></VerticalStackLayout></Border>
+              <Border Grid.Column="1" Style="{StaticResource Card}" Padding="14"><VerticalStackLayout Spacing="4"><Label Text="COMPLETED MOVES" Style="{StaticResource Caption}" FontSize="9" /><Label x:Name="ReportCompletedHero" FontSize="20" FontFamily="OpenSansSemibold" /><Label x:Name="ReportCompletedSub" FontSize="10" TextColor="{DynamicResource Muted}" /></VerticalStackLayout></Border>
               <Border Grid.Column="2" Style="{StaticResource Card}" Padding="14"><VerticalStackLayout Spacing="4"><Label Text="DATA RELOCATED" Style="{StaticResource Caption}" FontSize="9" /><Label x:Name="ReportRelocatedHero" FontSize="20" FontFamily="OpenSansSemibold" /><Label Text="Verified and committed" FontSize="10" TextColor="{DynamicResource Muted}" /></VerticalStackLayout></Border>
               <Border Grid.Column="3" Style="{StaticResource Card}" Padding="14"><VerticalStackLayout Spacing="4"><Label Text="STORAGE CHANGE" Style="{StaticResource Caption}" FontSize="9" /><Label x:Name="ReportSavedHero" FontSize="20" FontFamily="OpenSansSemibold" /><Label Text="From compression" FontSize="10" TextColor="{DynamicResource Muted}" /></VerticalStackLayout></Border>
             </Grid>
@@ -357,7 +357,7 @@
                 <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="12">
                   <Label Text="Planned" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportPlanned" Grid.Column="1" FontSize="11" HorizontalTextAlignment="End" />
                   <Label Grid.Row="1" Text="Attempted" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportAttempted" Grid.Row="1" Grid.Column="1" FontSize="11" HorizontalTextAlignment="End" />
-                  <Label Grid.Row="2" Text="Verified" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportVerified" Grid.Row="2" Grid.Column="1" FontSize="11" HorizontalTextAlignment="End" />
+                  <Label Grid.Row="2" Text="Verified individually" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportVerified" Grid.Row="2" Grid.Column="1" FontSize="11" HorizontalTextAlignment="End" />
                   <Label Grid.Row="3" Text="Unable to move" FontSize="11" TextColor="{DynamicResource Muted}" /><Label x:Name="ReportFailed" Grid.Row="3" Grid.Column="1" FontSize="11" HorizontalTextAlignment="End" />
                 </Grid>
               </VerticalStackLayout></Border>

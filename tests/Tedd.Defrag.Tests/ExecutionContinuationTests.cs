@@ -304,6 +304,7 @@ public sealed class ExecutionContinuationTests
 
         Assert.Equal(JobState.Completed, result.State);
         Assert.Equal(0, result.VerifiedMoves);
+        Assert.Equal(2, result.CompletedMoves);
         Assert.Equal(2, volume.Attempts.Count);
         Assert.All(volume.VerifyResults, Assert.False);
         Assert.Equal(2, volume.Scans);
@@ -1078,7 +1079,7 @@ public sealed class ExecutionContinuationTests
         var volume = Volume(totalClusters, files.ToArray());
         volume.BeforeMove = (file, _) =>
         {
-            if (failedIds.Contains(file.FileId)) throw new Win32Exception(5);
+            if (failedIds.Contains(file.FileId)) throw new IOException("Move result could not be verified");
         };
 
         var request = Request(Operation.Alphabetical) with
@@ -1093,6 +1094,39 @@ public sealed class ExecutionContinuationTests
         Assert.InRange(volume.BitmapRefreshes, 2, failedIds.Count - 1);
         for (int i = 0; i < volume.Layout.Table.Count; i++)
             if (!failedIds.Contains(volume.Layout.Table[i].FileId))
+                Assert.Equal(1, volume.Layout.Table.GetExtents(i).Length);
+    }
+
+    [Theory]
+    [InlineData(16)]
+    [InlineData(1)]
+    public void PackAndDefragDefersAccessFailuresAcrossExecutionWindows(int depth)
+    {
+        var volume = ManyFiles(1200);
+        var denied = Enumerable.Range(0, 30).Select(i => (ulong)(32 + i * 35)).ToHashSet();
+        volume.BeforeMove = (file, move) =>
+        {
+            if (!denied.Contains(file.FileId)) return;
+            // A denied verification can follow a successful move. Its destination must stay reserved.
+            if (file.FileId % 2 == 0) LayoutMutation.Apply(volume.Layout, move);
+            throw new Win32Exception(file.FileId % 3 == 0 ? 32 : 5);
+        };
+        var request = Request(Operation.PackAndDefrag);
+        var result = Run(volume, request with
+        {
+            Resources = request.Resources with { MoveQueueDepth = depth, VerifyMoves = false }
+        });
+
+        Assert.Equal(JobState.Partial, result.State);
+        Assert.Equal(denied.Count, result.FailedMoves);
+        Assert.Equal(result.AttemptedMoves - result.FailedMoves, result.CompletedMoves);
+        Assert.Equal(0, result.VerifiedMoves);
+        Assert.Equal(1, volume.BitmapRefreshes);
+        Assert.Contains("Re-planned 1 time", result.Message);
+        Assert.Equal(2, volume.Scans);
+        Assert.Equal(2400, BitmapOperations.CountAllocated(volume.Layout.Bitmap));
+        for (int i = 0; i < volume.Layout.Table.Count; i++)
+            if (!denied.Contains(volume.Layout.Table[i].FileId))
                 Assert.Equal(1, volume.Layout.Table.GetExtents(i).Length);
     }
 

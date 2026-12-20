@@ -83,7 +83,7 @@ public sealed class JobExecutor
         VolumeInfo? volumeInfo = null;
         var warnings = new List<string>();
         JobState state = JobState.Scanning; double progress = 0; string message = "Preparing analysis";
-        int plannedMoves = 0, attemptedMoves = 0, verifiedMoves = 0, failedMoves = 0;
+        int plannedMoves = 0, attemptedMoves = 0, completedMoves = 0, verifiedMoves = 0, failedMoves = 0;
         int filesConsidered = 0, filesBlocked = 0, initialFragmentedFiles = 0;
         int streamsAtThreshold = 0, eligibleStreamsAtThreshold = 0, mftExtents = 0, fragmentedDirectoryIndexes = 0, directoryIndexesAtThreshold = 0;
         CompressionResult compression = CompressionResult.Empty;
@@ -285,6 +285,7 @@ public sealed class JobExecutor
                 (moveBytes, verified) =>
                 {
                     moved += moveBytes;
+                    completedMoves++;
                     if (verified) verifiedMoves++;
                 },
                 () => failedMoves++,
@@ -420,7 +421,7 @@ public sealed class JobExecutor
                 compressionInventory.TotalFiles, compressionInventory.TotalSize, compressionInventory.BytesSaved,
                 compressionProgress.FilesProcessed, compressionProgress.FilesWaiting, compressionProgress.BytesTotal,
                 compressionProgress.BytesProcessed, compressionProgress.BytesWaiting, compressionProgress.Status,
-                compressionProgress.Path, totalProgress, compressionObservedAt, deduplicationStats));
+                compressionProgress.Path, totalProgress, compressionObservedAt, deduplicationStats, completedMoves));
             lastPublish = clock.ElapsedMilliseconds;
         }
         void UpdateConditionMetrics()

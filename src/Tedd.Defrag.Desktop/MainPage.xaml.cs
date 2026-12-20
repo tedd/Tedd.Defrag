@@ -664,7 +664,7 @@ public partial class MainPage : ContentPage
             DiagnosticsTitle.Text = "Waiting for worker"; DiagnosticsCount.Text = "Queued";
             DiagnosticsElapsed.Text = "00:00:00"; DiagnosticsProgress.Progress = 0;
             DiagnosticsProcessors.Text = DiagnosticsThreads.Text = DiagnosticsCpu.Text = DiagnosticsMemory.Text = "—";
-            DiagnosticsPlanned.Text = DiagnosticsVerified.Text = DiagnosticsFailed.Text = "0"; DiagnosticsRelocated.Text = "0 B";
+            DiagnosticsPlanned.Text = DiagnosticsCompleted.Text = DiagnosticsFailed.Text = "0"; DiagnosticsRelocated.Text = "0 B";
             RenderPhase(null, ScanStatus, ScanProgress, ScanRate, ScanWorkers, ScanRequests);
             RenderPhase(null, PlanningStatus, PlanningProgress, PlanningRate, PlanningWorkers, PlanningRequests);
             RenderPhase(null, ExecutionStatus, ExecutionProgress, ExecutionRate, ExecutionWorkers, ExecutionRequests, ExecutionBytes);
@@ -699,7 +699,7 @@ public partial class MainPage : ContentPage
         if (snapshot.ObservedAt.HasValue && snapshot.TotalBytes > 0) session.LayoutSnapshot = snapshot;
         if (snapshot.Map != null && !snapshot.Map.AsSpan().SequenceEqual(session.Cells)) session.Cells = snapshot.Map;
         if (session.CaptureReportLayout && session.ReportBeforeCells == null && snapshot.Id == session.AwaitingReport &&
-            snapshot.ObservedAt.HasValue && snapshot.Map is { Length: > 0 } && snapshot.VerifiedMoves == 0)
+            snapshot.ObservedAt.HasValue && snapshot.Map is { Length: > 0 } && snapshot.BytesMoved == 0)
             session.ReportBeforeCells = snapshot.Map.ToArray();
         if (snapshot.Files != null && (previous?.Files == null || !snapshot.Files.AsSpan().SequenceEqual(previous.Files)))
             session.Files = snapshot.Files.Select(f => new FileRow(f.Path, f.Extents, Format.Bytes(f.Bytes), f.Status)).ToArray();
@@ -791,9 +791,21 @@ public partial class MainPage : ContentPage
         RenderDiagnostics(snapshot); DiagnosticsOverlay.IsVisible = true;
     }
     private void OnClosePerformanceDetails(object? sender, EventArgs e) => DiagnosticsOverlay.IsVisible = false;
-    private static string TotalProgressLabel(JobSnapshot snapshot) => snapshot.TotalProgress is { } total
-        ? $"Total{(total < 1 ? " (estimated)" : "")}: {Math.Clamp(total, 0, 1):P0}"
-        : snapshot.IsTerminal ? "Total: unavailable" : "Total: calculating…";
+    private static string TotalProgressLabel(JobSnapshot snapshot)
+    {
+        if (snapshot.TotalProgress is not { } total)
+            return snapshot.IsTerminal ? "Total: unavailable" : "Total: calculating…";
+        string percent = total is > 0 and < .01 ? "<1%" : Math.Clamp(total, 0, 1).ToString("P0");
+        return $"Total{(total < 1 ? " (estimated)" : "")}: {percent}";
+    }
+
+    private static string CompletedMovesLabel(JobSnapshot snapshot)
+    {
+        // Older reports lack a completion counter. Only a drained queue has no pending attempts.
+        int completed = snapshot.CompletedMoves ?? (snapshot.State is JobState.Completed or JobState.Partial or JobState.Cancelled
+            ? snapshot.AttemptedMoves - snapshot.FailedMoves : snapshot.VerifiedMoves);
+        return completed.ToString("N0");
+    }
     private void RenderDiagnostics(JobSnapshot snapshot)
     {
         var d = snapshot.Diagnostics;
@@ -818,7 +830,7 @@ public partial class MainPage : ContentPage
         DiagnosticsCpu.Text = d == null ? "Not reported" : $"{d.CpuMilliseconds / 1000:N1} s / {snapshot.CpuPercent}%";
         DiagnosticsMemory.Text = d == null ? "Not reported" : Format.Bytes(d.PrivateBytes);
         DiagnosticsPlanned.Text = snapshot.PlannedMoves.ToString("N0");
-        DiagnosticsVerified.Text = snapshot.VerifiedMoves.ToString("N0");
+        DiagnosticsCompleted.Text = CompletedMovesLabel(snapshot);
         DiagnosticsFailed.Text = snapshot.FailedMoves.ToString("N0");
         DiagnosticsRelocated.Text = Format.Bytes(snapshot.BytesMoved);
         CompressionDetailStatus.Text = string.IsNullOrWhiteSpace(snapshot.CompressionStatus) ? "Not configured" : snapshot.CompressionStatus;
@@ -1842,8 +1854,8 @@ public partial class MainPage : ContentPage
         ReportFragmentedDelta.Text = after < before ? $"{before - after:N0} fewer ({(before - after) * 100.0 / before:0.#}%)"
             : after > before ? $"{after - before:N0} more" : "Unchanged";
         ReportFragmentedDelta.SetDynamicResource(Label.TextColorProperty, after < before ? "Accent" : after > before ? "DangerText" : "Muted");
-        ReportVerifiedHero.Text = snapshot.VerifiedMoves.ToString("N0");
-        ReportVerifiedSub.Text = $"of {snapshot.PlannedMoves:N0} planned";
+        ReportCompletedHero.Text = CompletedMovesLabel(snapshot);
+        ReportCompletedSub.Text = $"of {snapshot.PlannedMoves:N0} planned";
         ReportRelocatedHero.Text = Format.Bytes(snapshot.BytesMoved);
         ReportSavedHero.Text = Format.StorageDelta(snapshot.CompressionBytesSaved);
 

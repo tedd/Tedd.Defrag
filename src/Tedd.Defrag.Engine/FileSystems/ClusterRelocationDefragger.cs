@@ -10,8 +10,8 @@ namespace Tedd.Defrag.Engine.FileSystems;
 
 public abstract class ClusterRelocationDefragger : IFileSystemDefragger
 {
-    // Unconfirmed moves that a relocation plan absorbs before it stops to refresh the allocation bitmap.
-    private const int MaximumUncertainMovesBeforeRefresh = 8;
+    private const int MaximumAllocationErrorsBeforeRefresh = 8;
+    private const int ErrorAccessDenied = 5, ErrorSharingViolation = 32, ErrorLockViolation = 33;
 
     public abstract bool Supports(FileSystemSupport fileSystem, Operation operation);
 
@@ -43,6 +43,7 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
         // Rejected files stay in the live relocation plan as barriers, and the goals they
         // overlap are retired. One re-plan gives those goals new targets when the plan runs dry.
         bool repairPending = false;
+        int unconfirmedMoves = 0, allocationErrors = 0;
         bool replanDue = false;
         int replans = 0;
         long replanMilliseconds = 0;
@@ -50,9 +51,13 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
         while (request.MaxMoveBytes == 0 || moved < request.MaxMoveBytes)
         {
             context.Checkpoint();
-            bool continuingPlan = session.HasActivePlan(request.Operation);
+            bool continuingPlan = !replanDue && session.HasActivePlan(request.Operation);
             if (!continuingPlan)
-                context.ReportState(JobState.Planning, 0, "Calculating eligible placements", forcePublish: true);
+            {
+                string phase = replanDue ? "Replanning around blocked files" : "Calculating eligible placements";
+                context.SetPlanningWork(new(phase, 0, 0, "files", ActiveWorkers: 1, PeakWorkers: 1));
+                context.ReportState(JobState.Planning, 0, phase, forcePublish: true);
+            }
 
             long planStarted = Stopwatch.GetTimestamp();
             var plan = planner.Plan(layout, request with { MaxMoveBytes = request.MaxMoveBytes == 0 ? 0 : request.MaxMoveBytes - moved }, token, session,
@@ -73,8 +78,7 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
             filesBlocked = plan.FilesBlocked;
             if (plan.Moves.Length == 0 && repairPending)
             {
-                repairPending = false;
-                session.InvalidateAllocationPlan(request.Operation); replanDue = true;
+                PrepareReplan();
                 continue;
             }
             if (plan.Moves.Length == 0)
@@ -95,10 +99,7 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
                     1);
             }
 
-            int failuresBeforeBatch = failedMoves;
-            bool allocationUncertain = false;
             bool replanRequired = false;
-            int uncertainMoves = 0;
             long inFlightBytes = batchPlannedBytes;
             if (!executionWatch.IsRunning) { executionWatch.Start(); context.ResetPacing(); }
             var batchWatch = Stopwatch.StartNew();
@@ -145,12 +146,16 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
                     if (notSubmitted) session.MoveRejected(move);
                     else
                     {
-                        // The destination stays reserved and the source stays allocated in the plan,
-                        // so a relocation plan continues around the file. The allocation refresh waits
-                        // for the queue to run dry, unless repeated failures show a stale allocation model.
-                        session.MoveFailed(move); allocationUncertain = true;
-                        if (!session.HasRelocationPlan || ++uncertainMoves >= MaximumUncertainMovesBeforeRefresh) replanRequired = true;
+                        // Keep both ranges unavailable until reconciliation. File access failures
+                        // can occur even after submission, but do not imply a stale volume bitmap.
+                        session.MoveFailed(move);
+                        unconfirmedMoves++;
+                        if (e is not Win32Exception { NativeErrorCode: ErrorAccessDenied or ErrorSharingViolation or ErrorLockViolation })
+                            allocationErrors++;
+                        if (!session.HasRelocationPlan || allocationErrors >= MaximumAllocationErrorsBeforeRefresh)
+                            replanRequired = true;
                     }
+                    repairPending = true;
                     failedMoves++;
                     context.RecordMoveFailed();
                     session.BlockFile(file.FileId);
@@ -220,37 +225,26 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
                     context.Checkpoint, ReportExecution);
             }
 
-            if (failedMoves > failuresBeforeBatch && allocationUncertain)
+            // Streaming drains the plan. Serial execution may need more windows of the same plan.
+            if (repairPending && (depth > 1 || replanRequired || !session.HasRelocationPlan))
+                PrepareReplan();
+            else if (depth > 1) break;
+        }
+
+        void PrepareReplan()
+        {
+            if (unconfirmedMoves > 0)
             {
-                repairPending = false;
-                // An indeterminate request may have changed allocation before
-                // verification failed. Refresh before rebuilding speculative state.
-                var refreshWork = new WorkProgress("Refreshing allocation", 0, 0, "clusters", ActiveWorkers: 1, PeakWorkers: 1, Detail: "Indeterminate bitmap refresh before the physical plan can be rebuilt.");
+                var refreshWork = new WorkProgress("Refreshing allocation", 0, 0, "clusters", ActiveWorkers: 1, PeakWorkers: 1);
                 context.SetScanWork(refreshWork);
-                context.ReportState(JobState.Scanning, 0, $"Refreshing allocation: {failedMoves - failuresBeforeBatch:N0} moves could not be confirmed; continuing with other files", forcePublish: true);
+                context.ReportState(JobState.Scanning, 0, $"Checking allocation after {unconfirmedMoves:N0} unconfirmed moves", forcePublish: true);
                 layout = context.RefreshBitmap(token);
-                context.SetScanWork(refreshWork with { Phase = "Allocation refreshed", ActiveWorkers = 0, InFlightIo = 0 });
-                // An ambiguous move invalidates speculative physical cursors.
-                // Rebuild them from the verified bitmap before continuing.
-                session.InvalidateAllocationPlan(request.Operation); replanDue = true;
+                context.SetScanWork(refreshWork with { Phase = "Allocation refreshed", ActiveWorkers = 0 });
+                unconfirmedMoves = allocationErrors = 0;
             }
-            else if (failedMoves > failuresBeforeBatch && !session.HasRelocationPlan)
-            {
-                // Reconstruct reservations for every rejected/skipped move (e.g. freed low-LCN
-                // pack holes that earlier sources already bypassed) while retaining final targets.
-                session.InvalidateAllocationPlan(request.Operation); replanDue = true;
-            }
-            else
-            {
-                if (failedMoves > failuresBeforeBatch) repairPending = true;
-                if (depth > 1 && !replanRequired)
-                {
-                    // Streaming scheduler already exhausted all eligible moves and drained active work.
-                    if (!repairPending) break;
-                    repairPending = false;
-                    session.InvalidateAllocationPlan(request.Operation); replanDue = true;
-                }
-            }
+            session.InvalidateAllocationPlan(request.Operation);
+            repairPending = false;
+            replanDue = true;
         }
 
         context.SetTotalProgress(.99);
