@@ -199,24 +199,103 @@ internal sealed class RelocationPlanningState
                 if (defragRequest != null)
                 {
                     var displaced = new List<int>();
+                    var keptInPlace = new List<int>();
                     for (int index = 0; index < fileCount; index++)
                     {
                         if (eligible[index] == 0) continue;
                         CheckWork();
                         if (targets[index] >= 0 || pinned[index] != 0 || constrained.Contains(index)) continue;
                         if (!KeepInPlace(index)) displaced.Add(index);
+                        else keptInPlace.Add(index);
                     }
                     // Keep supporting files contiguous when a target displaces them. Unaffected
                     // files retain their physical anchors and consume no relocation budget.
+                    // When free space is broken into small gaps (Swiss-cheese), coalesce a minimal
+                    // window of contiguous neighbors instead of pinning blockers in a cascade.
+                    List<(int Index, long Start, long Length)>? keptSorted = null;
+                    bool[]? keptEvicted = null;
+                    int coalesceStart = 0;
+                    var coalescedNeighbors = new List<int>();
                     foreach (int index in displaced.OrderByDescending(index => lengths[index]).ThenBy(index => index))
                     {
                         CheckWork();
                         long target = placements.FindFirstFit(lengths[index]);
                         if (target >= 0) { placements.Reserve(target, lengths[index]); targets[index] = target; }
+                        else if (TryCoalesceNeighborsFor(index)) { }
                         else if (!Scatter(index)) { constrained.Add(index); unplaced.Add(index); continue; }
                         cursor = Math.Max(cursor, targets[index] + lengths[index]);
                     }
-                    order = order.Concat(displaced.Where(index => targets[index] >= 0)).Distinct().ToArray();
+                    order = order.Concat(displaced.Where(index => targets[index] >= 0)).Concat(coalescedNeighbors).Distinct().ToArray();
+
+                    bool TryCoalesceNeighborsFor(int displacedIndex)
+                    {
+                        long needed = lengths[displacedIndex];
+                        if (keptSorted == null)
+                        {
+                            keptSorted = new List<(int Index, long Start, long Length)>(keptInPlace.Count);
+                            foreach (int keptIdx in keptInPlace)
+                            {
+                                var ext = files.GetExtents(keptIdx);
+                                if (ext.Length == 1)
+                                    keptSorted.Add((keptIdx, ext[0].Lcn, ext[0].Length));
+                            }
+                            keptSorted.Sort(static (a, b) => a.Start.CompareTo(b.Start));
+                            keptEvicted = new bool[keptSorted.Count];
+                        }
+                        int n = keptSorted.Count;
+                        if (n == 0) return false;
+
+                        for (int pass = 0; pass < 2; pass++)
+                        {
+                            int begin = pass == 0 ? coalesceStart : 0;
+                            int limit = pass == 0 ? n : coalesceStart;
+                            int i = begin;
+                            while (i < limit)
+                            {
+                                CheckWork();
+                                if (keptEvicted![i]) { i++; continue; }
+                                long leadFree = placements.AvailableBefore(keptSorted[i].Start);
+                                long regionStart = keptSorted[i].Start - leadFree;
+                                long freeAccum = leadFree;
+                                int j = i;
+                                while (j < n && !keptEvicted[j])
+                                {
+                                    CheckWork();
+                                    long jEnd = keptSorted[j].Start + keptSorted[j].Length;
+                                    long gapAfter = placements.AvailableFrom(jEnd);
+                                    freeAccum += gapAfter;
+                                    if (freeAccum >= needed)
+                                    {
+                                        // Release kept neighbors [i..j] so their gaps coalesce into one contiguous run.
+                                        for (int m = i; m <= j; m++)
+                                            placements.Release(keptSorted[m].Start, keptSorted[m].Length);
+                                        long pos = regionStart;
+                                        for (int m = i; m <= j; m++)
+                                        {
+                                            var entry = keptSorted[m];
+                                            if (!placements.Reserve(pos, entry.Length))
+                                                throw new InvalidOperationException("Neighbor coalescing reservation failed.");
+                                            targets[entry.Index] = pos;
+                                            keptEvicted[m] = true;
+                                            coalescedNeighbors.Add(entry.Index);
+                                            pos += entry.Length;
+                                        }
+                                        if (!placements.Reserve(pos, needed))
+                                            throw new InvalidOperationException("Displaced blocker reservation failed after coalescing.");
+                                        targets[displacedIndex] = pos;
+                                        coalesceStart = j + 1 < n ? j + 1 : 0;
+                                        return true;
+                                    }
+                                    if (j + 1 < n && !keptEvicted[j + 1] && keptSorted[j + 1].Start == jEnd + gapAfter)
+                                        j++;
+                                    else
+                                        break;
+                                }
+                                i = j + 1;
+                            }
+                        }
+                        return false;
+                    }
                 }
                 return unplaced;
 

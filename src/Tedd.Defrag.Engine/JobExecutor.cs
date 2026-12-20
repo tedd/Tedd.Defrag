@@ -464,10 +464,16 @@ public sealed class JobExecutor
                 string? control = store.ReadControl(request.Id);
                 if (control == "cancel") throw new OperationCanceledException("Cancelled at a safe operation boundary");
                 bool idle = ActivityGate.MayRun(request.Resources, out string gateReason);
-                if (control != "pause" && idle) { state = previous; return; }
-                state = control == "pause" ? JobState.Paused : JobState.WaitingForIdle;
+                if (control != "pause" && idle)
+                {
+                    if (state != previous) { state = previous; Publish(true); }
+                    return;
+                }
+                JobState nextState = control == "pause" ? JobState.Paused : JobState.WaitingForIdle;
+                bool changed = state != nextState;
+                state = nextState;
                 message = control == "pause" ? "Paused · resume to continue" : gateReason;
-                Publish(); Thread.Sleep(250);
+                Publish(changed); Thread.Sleep(250);
             }
         }
         void ExternalCheckpoint()

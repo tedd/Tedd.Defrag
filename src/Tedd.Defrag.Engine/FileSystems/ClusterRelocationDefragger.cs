@@ -152,10 +152,14 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
                         unconfirmedMoves++;
                         if (e is not Win32Exception { NativeErrorCode: ErrorAccessDenied or ErrorSharingViolation or ErrorLockViolation })
                             allocationErrors++;
-                        if (!session.HasRelocationPlan || allocationErrors >= MaximumAllocationErrorsBeforeRefresh)
+                        if (allocationErrors >= MaximumAllocationErrorsBeforeRefresh)
                             replanRequired = true;
                     }
-                    repairPending = true;
+                    // Preflight rejections release their destination immediately, but in Pack (where earlier
+                    // movable files may have already landed past a rejected hole) and in RelocationPlan (where
+                    // dependent goals were retired), one deferred re-plan when the plan runs dry fills those holes.
+                    if (!notSubmitted || session.HasRelocationPlan || request.Operation == Operation.Pack)
+                        repairPending = true;
                     failedMoves++;
                     context.RecordMoveFailed();
                     session.BlockFile(file.FileId);
@@ -225,8 +229,9 @@ public abstract class ClusterRelocationDefragger : IFileSystemDefragger
                     context.Checkpoint, ReportExecution);
             }
 
-            // Streaming drains the plan. Serial execution may need more windows of the same plan.
-            if (repairPending && (depth > 1 || replanRequired || !session.HasRelocationPlan))
+            // Streaming drains the plan. Serial execution continues through remaining windows
+            // and re-plans once when the plan runs dry (or immediately if allocation errors hit the cap).
+            if (repairPending && (depth > 1 || replanRequired))
                 PrepareReplan();
             else if (depth > 1) break;
         }

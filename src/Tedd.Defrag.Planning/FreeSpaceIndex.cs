@@ -308,6 +308,15 @@ public sealed class FreeSpaceIndex : IDisposable
         while (n != 0) { if (_nodes[n].Start <= start) { candidate = n; n = _nodes[n].Right; } else n = _nodes[n].Left; }
         return candidate == 0 ? 0 : Math.Max(0, _nodes[candidate].Start + _nodes[candidate].Length - start);
     }
+    /// <summary>Length of the contiguous free run ending at <paramref name="end"/>, or 0 if <paramref name="end"/> - 1 is not free.</summary>
+    public long AvailableBefore(long end)
+    {
+        if (end <= 0) return 0;
+        int n = _root, candidate = 0;
+        while (n != 0) { if (_nodes[n].Start < end) { candidate = n; n = _nodes[n].Right; } else n = _nodes[n].Left; }
+        return candidate != 0 && _nodes[candidate].Start + _nodes[candidate].Length >= end
+            ? end - _nodes[candidate].Start : 0;
+    }
     public bool Reserve(long start, long length)
     {
         int n = _root, candidate = 0;
