@@ -49,7 +49,7 @@ public sealed class GpuOverviewRenderer : IDisposable
         float width = (float)sender.ActualWidth;
         float height = (float)sender.ActualHeight;
         _width = width;
-        if (width <= 1f || height <= 1f) return;
+        if (!(width > 1f && height > 1f)) return;
 
         var bg = ArgbToColor(Palette.Canvas);
         ds.FillRoundedRectangle(0, 0, width, height, 6f, 6f, bg);
@@ -60,8 +60,9 @@ public sealed class GpuOverviewRenderer : IDisposable
             return;
         }
 
-        // Rebuild 1D GPU strip texture only when cells or palette change
-        if (!ReferenceEquals(_packedSource, Cells) || _packedPalette != Palette || _stripTexture == null || _stripWidth != Cells.Length)
+        // Rebuild 1D GPU strip texture only when cells, palette, or GPU device change
+        bool deviceMismatch = _stripTexture != null && !Equals(_stripTexture.Device, sender.Device);
+        if (!ReferenceEquals(_packedSource, Cells) || _packedPalette != Palette || _stripTexture == null || _stripWidth != Cells.Length || deviceMismatch)
         {
             _packedSource = Cells;
             _packedPalette = Palette;
@@ -74,7 +75,7 @@ public sealed class GpuOverviewRenderer : IDisposable
             if (_uploadBytes.Length < byteCount) _uploadBytes = new byte[byteCount];
             MemoryMarshal.AsBytes(_packedBgra.AsSpan(0, count)).CopyTo(_uploadBytes);
 
-            if (_stripTexture == null || _stripWidth != count)
+            if (_stripTexture == null || _stripWidth != count || deviceMismatch)
             {
                 _stripTexture?.Dispose();
                 _stripTexture = CanvasBitmap.CreateFromBytes(sender, _uploadBytes.AsSpan(0, byteCount).ToArray(),

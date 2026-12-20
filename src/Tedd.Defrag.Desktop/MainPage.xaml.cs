@@ -87,11 +87,11 @@ public partial class MainPage : ContentPage
     {
         InitializeComponent();
         _scheduler = new GpuRenderScheduler(OnAnimationTick, InvalidateGpuCanvases);
-        DiskMap.CreateResources += (sender, _) => _map.CreateResources(sender);
+        DiskMap.CreateResources += (sender, _) => { _map.CreateResources(sender); _scheduler.Wake(); };
         DiskMap.Draw += (sender, args) => _map.Draw(sender, args.DrawingSession);
-        MapEffectsOverlay.CreateResources += (sender, _) => _map.CreateOverlayResources(sender);
+        MapEffectsOverlay.CreateResources += (sender, _) => { _map.CreateOverlayResources(sender); _scheduler.Wake(); };
         MapEffectsOverlay.Draw += OnDrawMapEffectsOverlay;
-        MapOverview.CreateResources += (sender, _) => _overview.CreateResources(sender);
+        MapOverview.CreateResources += (sender, _) => { _overview.CreateResources(sender); _scheduler.Wake(); };
         MapOverview.Draw += (sender, args) => _overview.Draw(sender, args.DrawingSession, _map.Animation);
         DiskMap.SizeChanged += (_, _) => RedrawMap();
         MapEffectsOverlay.SizeChanged += (_, _) => InvalidateMapEffectsOverlayIfNeeded();

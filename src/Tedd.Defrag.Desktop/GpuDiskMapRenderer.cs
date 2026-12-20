@@ -307,7 +307,7 @@ public sealed class GpuDiskMapRenderer : IDisposable
     {
         float overlayWidth = (float)sender.ActualWidth;
         float overlayHeight = (float)sender.ActualHeight;
-        if (overlayWidth <= 1f || overlayHeight <= 1f || mapWidth <= 1f || mapHeight <= 1f)
+        if (!(overlayWidth > 1f && overlayHeight > 1f && mapWidth > 1f && mapHeight > 1f))
             return false;
 
         if (!HasOverlayEffects)
@@ -345,7 +345,8 @@ public sealed class GpuDiskMapRenderer : IDisposable
         {
             int bw = Math.Max(64, (int)(regionW * 0.5f));
             int bh = Math.Max(32, (int)(regionH * 0.5f));
-            if (_overlayBloomTarget == null || _overlayBloomWidth != bw || _overlayBloomHeight != bh)
+            if (_overlayBloomTarget == null || _overlayBloomWidth != bw || _overlayBloomHeight != bh ||
+                !Equals(_overlayBloomTarget.Device, sender.Device))
             {
                 _overlayBloomTarget?.Dispose();
                 _overlayBloomTarget = new CanvasRenderTarget(sender, bw, bh, 96f);
@@ -394,7 +395,7 @@ public sealed class GpuDiskMapRenderer : IDisposable
     {
         _width = (float)sender.ActualWidth;
         _height = (float)sender.ActualHeight;
-        if (_width <= 1f || _height <= 1f) return;
+        if (!(_width > 1f && _height > 1f)) return;
 
         UpdateGeometry();
         DrawBackdrop(ds);
@@ -607,7 +608,7 @@ public sealed class GpuDiskMapRenderer : IDisposable
 
     private void EnsureBevelTile(CanvasControl sender)
     {
-        if (_bevelTile != null && _bevelTileDark == IsDark) return;
+        if (_bevelTile != null && _bevelTileDark == IsDark && Equals(_bevelTile.Device, sender.Device)) return;
         _bevelTile?.Dispose();
         _bevelTileDark = IsDark;
         _bevelTile = new CanvasRenderTarget(sender, 32f, 32f, 96f);
@@ -645,7 +646,8 @@ public sealed class GpuDiskMapRenderer : IDisposable
         // Half-resolution offscreen render target for ultra-fast GPU Gaussian bloom
         int bw = Math.Max(64, (int)(_width * 0.5f));
         int bh = Math.Max(32, (int)(_height * 0.5f));
-        if (_bloomTarget == null || _bloomWidth != bw || _bloomHeight != bh)
+        if (_bloomTarget == null || _bloomWidth != bw || _bloomHeight != bh ||
+            !Equals(_bloomTarget.Device, sender.Device))
         {
             _bloomTarget?.Dispose();
             _bloomTarget = new CanvasRenderTarget(sender, bw, bh, 96f);
@@ -948,7 +950,8 @@ public sealed class GpuDiskMapRenderer : IDisposable
 
         MemoryMarshal.AsBytes(bgra[..(cols * rows)]).CopyTo(_uploadBytes);
 
-        if (_cellTexture == null || _texCols != cols || _texRows != rows)
+        if (_cellTexture == null || _texCols != cols || _texRows != rows ||
+            !Equals(_cellTexture.Device, sender.Device))
         {
             _cellTexture?.Dispose();
             _cellTexture = CanvasBitmap.CreateFromBytes(sender, _uploadBytes.AsSpan(0, byteCount).ToArray(),
