@@ -23,6 +23,13 @@ public sealed record VolumeSnapshotInfo(
     public static VolumeSnapshotInfo None(long diffMaxBytes = 0, string? detail = null) => new(SnapshotDetectionState.None, 0, 0, 0, diffMaxBytes, Detail: detail);
 }
 
+public sealed record SnapshotActionResult(
+    string Volume,
+    VolumeSnapshotInfo Snapshots,
+    int AffectedCount,
+    string? CreatedSnapshotId,
+    string Message);
+
 public sealed record SnapshotPolicy
 {
     public const int DefaultMaxFragmentMiB = 64;
@@ -32,6 +39,7 @@ public sealed record SnapshotPolicy
     public bool ExcludeSystemVolumeInformation { get; init; } = true;
     public bool AlignToVssBlockSize { get; init; } = true;
     public long MaxFragmentBytes { get; init; } = DefaultMaxFragmentMiB * 1024L * 1024;
+    public bool ClearBeforeAndCreateAfter { get; init; }
 
     public static SnapshotPolicy Default { get; } = new();
 
@@ -41,6 +49,8 @@ public sealed record SnapshotPolicy
             throw new ArgumentException("Select a valid drive snapshot handling mode.");
         if (MaxFragmentBytes < 0)
             throw new ArgumentException("Snapshot maximum fragment size must be zero or greater; zero means unlimited.");
+        if (ClearBeforeAndCreateAfter && Mode == SnapshotHandlingMode.Block)
+            throw new ArgumentException("Cannot clear and recreate snapshots while Snapshot handling is set to Block writes. Choose Protect or Allow instead.");
     }
 
     public static bool IsHighChurnOperation(Operation operation) => operation is

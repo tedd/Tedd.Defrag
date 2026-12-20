@@ -8,9 +8,10 @@ namespace Tedd.Defrag.Core;
 
 public sealed record BrokerCommand(string Action, JobRequest? Job = null, Guid Id = default, ConcurrencySettings? Settings = null, string? ClientBuild = null,
     long StartCluster = 0, long ClusterCount = 0, int MapCells = 0, bool IncludeFiles = false,
-    string? Path = null, ulong? FileId = null, string? Stream = null);
+    string? Path = null, ulong? FileId = null, string? Stream = null, string? Volume = null);
 public sealed record BrokerReply(bool Success, string? Error = null, Guid Id = default, JobSnapshot? Snapshot = null,
-    JobSnapshot[]? Jobs = null, ConcurrencySettings? Settings = null, WorkerIdentity? Worker = null, MapRegion? Region = null);
+    JobSnapshot[]? Jobs = null, ConcurrencySettings? Settings = null, WorkerIdentity? Worker = null, MapRegion? Region = null,
+    VolumeSnapshotInfo? VolumeSnapshots = null, SnapshotActionResult? SnapshotAction = null);
 public sealed record WorkerIdentity(string Build, int ProcessId, string ExecutablePath, bool Stopping = false);
 public static class BrokerProtocol
 {

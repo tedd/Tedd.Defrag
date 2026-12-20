@@ -36,17 +36,22 @@ public sealed class GpuCanvasView : View
 public sealed class GpuCanvasViewHandler : ViewHandler<GpuCanvasView, CanvasControl>
 {
     public static readonly IPropertyMapper<GpuCanvasView, GpuCanvasViewHandler> Mapper =
-        new PropertyMapper<GpuCanvasView, GpuCanvasViewHandler>(ViewMapper);
+        new PropertyMapper<GpuCanvasView, GpuCanvasViewHandler>(ViewMapper)
+        {
+            [nameof(View.InputTransparent)] = MapInputTransparent
+        };
 
     public GpuCanvasViewHandler() : base(Mapper) { }
 
-    protected override CanvasControl CreatePlatformView() => new();
+    protected override CanvasControl CreatePlatformView() => new() { IsTabStop = false };
 
     protected override void ConnectHandler(CanvasControl platformView)
     {
         base.ConnectHandler(platformView);
         platformView.CreateResources += OnCreateResources;
         platformView.Draw += OnDraw;
+        if (VirtualView is { } view)
+            ApplyInputTransparent(platformView, view);
         VirtualView?.AttachNative(platformView);
     }
 
@@ -57,6 +62,18 @@ public sealed class GpuCanvasViewHandler : ViewHandler<GpuCanvasView, CanvasCont
         platformView.Draw -= OnDraw;
         platformView.RemoveFromVisualTree();
         base.DisconnectHandler(platformView);
+    }
+
+    private static void MapInputTransparent(GpuCanvasViewHandler handler, GpuCanvasView view)
+    {
+        if (handler.PlatformView is { } control)
+            ApplyInputTransparent(control, view);
+    }
+
+    private static void ApplyInputTransparent(CanvasControl control, GpuCanvasView view)
+    {
+        control.IsHitTestVisible = !view.InputTransparent;
+        control.IsTabStop = false;
     }
 
     private void OnCreateResources(CanvasControl sender, CanvasCreateResourcesEventArgs args)

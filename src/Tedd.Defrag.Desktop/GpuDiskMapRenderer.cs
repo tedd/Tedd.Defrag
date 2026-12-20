@@ -23,6 +23,8 @@ namespace Tedd.Defrag.Desktop;
 public sealed class GpuDiskMapRenderer : IDisposable
 {
     private const float MapPadding = 8f;
+    private const float OverlayBloomMargin = 140f;
+    private const float VisibleEdgeTolerance = 4f;
 
     public MapPalette Palette { get; set; } = MapPalette.Dark;
     public bool IsDark { get; set; } = true;
@@ -57,11 +59,17 @@ public sealed class GpuDiskMapRenderer : IDisposable
     private int _texCols, _texRows;
     private CanvasRenderTarget? _bloomTarget;
     private int _bloomWidth, _bloomHeight;
+    private CanvasRenderTarget? _overlayBloomTarget;
+    private int _overlayBloomWidth, _overlayBloomHeight;
     private CanvasRenderTarget? _bevelTile;
     private bool _bevelTileDark;
     private CanvasTextFormat? _hudTitleFormat;
     private CanvasTextFormat? _hudBodyFormat;
     private CanvasTextFormat? _modeLabelFormat;
+
+    public bool HasOverlayEffects =>
+        ActiveCellCount() > 0 &&
+        (Animation.Arcs.Count > 0 || Animation.Ripples.Count > 0 || _highlightedCells.Count > 1);
 
     public void SetRegion(long start, long count, long total, MapCell[] cells, bool sampled = false, bool snap = false)
     {
@@ -286,6 +294,100 @@ public sealed class GpuDiskMapRenderer : IDisposable
             FontSize = 9.5f,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
         };
+    }
+
+    public void CreateOverlayResources(CanvasControl sender) => DisposeOverlayResources();
+
+    /// <summary>
+    /// Draws unclipped jump visuals (relocation arcs, comet sparks, arrival ripples, and extent-link
+    /// connectors) with their GPU bloom onto a full-window overlay above the workspace chrome.
+    /// Returns true if anything was rendered.
+    /// </summary>
+    public bool DrawOverlay(CanvasControl sender, CanvasDrawingSession ds, Vector2 mapOffset, float mapWidth, float mapHeight, WinRect? visibleClipInOverlay)
+    {
+        float overlayWidth = (float)sender.ActualWidth;
+        float overlayHeight = (float)sender.ActualHeight;
+        if (overlayWidth <= 1f || overlayHeight <= 1f || mapWidth <= 1f || mapHeight <= 1f)
+            return false;
+
+        if (!HasOverlayEffects)
+            return false;
+
+        if (MathF.Abs(_width - mapWidth) > 0.5f || MathF.Abs(_height - mapHeight) > 0.5f)
+        {
+            _width = mapWidth;
+            _height = mapHeight;
+        }
+        UpdateGeometry();
+
+        WinRect? localVisibleRect = null;
+        if (visibleClipInOverlay is { } clip)
+        {
+            float left = (float)clip.Left - mapOffset.X - VisibleEdgeTolerance;
+            float top = (float)clip.Top - mapOffset.Y - VisibleEdgeTolerance;
+            float right = (float)clip.Right - mapOffset.X + VisibleEdgeTolerance;
+            float bottom = (float)clip.Bottom - mapOffset.Y + VisibleEdgeTolerance;
+            if (right <= 0f || bottom <= 0f || left >= _width || top >= _height)
+                return false;
+            localVisibleRect = new WinRect(left, top, MathF.Max(0f, right - left), MathF.Max(0f, bottom - top));
+        }
+
+        // Render Gaussian bloom into a padded region surrounding the drive map so arcs/ripples
+        // can soar above surrounding cards and headers without clipping or full-screen overdraw.
+        float regionLeft = MathF.Max(0f, mapOffset.X - OverlayBloomMargin);
+        float regionTop = MathF.Max(0f, mapOffset.Y - OverlayBloomMargin);
+        float regionRight = MathF.Min(overlayWidth, mapOffset.X + _width + OverlayBloomMargin);
+        float regionBottom = MathF.Min(overlayHeight, mapOffset.Y + _height + OverlayBloomMargin);
+        float regionW = regionRight - regionLeft;
+        float regionH = regionBottom - regionTop;
+
+        if (regionW > 1f && regionH > 1f)
+        {
+            int bw = Math.Max(64, (int)(regionW * 0.5f));
+            int bh = Math.Max(32, (int)(regionH * 0.5f));
+            if (_overlayBloomTarget == null || _overlayBloomWidth != bw || _overlayBloomHeight != bh)
+            {
+                _overlayBloomTarget?.Dispose();
+                _overlayBloomTarget = new CanvasRenderTarget(sender, bw, bh, 96f);
+                _overlayBloomWidth = bw;
+                _overlayBloomHeight = bh;
+            }
+
+            using (var bds = _overlayBloomTarget.CreateDrawingSession())
+            {
+                bds.Clear(WinColor.FromArgb(0, 0, 0, 0));
+                bds.Transform =
+                    Matrix3x2.CreateTranslation(mapOffset.X - regionLeft, mapOffset.Y - regionTop) *
+                    Matrix3x2.CreateScale(bw / regionW, bh / regionH);
+
+                DrawRelocationArcs(bds, isBloomPass: true, localVisibleRect);
+                DrawArrivalRipples(bds, isBloomPass: true, localVisibleRect);
+                if (_highlightedCells.Count > 1)
+                    DrawExtentLinks(bds, isBloomPass: true, localVisibleRect);
+            }
+
+            using var blur = new GaussianBlurEffect
+            {
+                Source = _overlayBloomTarget,
+                BlurAmount = IsDark ? 8.5f : 5.5f,
+                Optimization = EffectOptimization.Speed,
+                BorderMode = EffectBorderMode.Soft
+            };
+
+            var dest = new WinRect(regionLeft, regionTop, regionW, regionH);
+            var src = new WinRect(0, 0, bw, bh);
+            ds.DrawImage(blur, dest, src, IsDark ? 0.85f : 0.45f, CanvasImageInterpolation.Linear, CanvasComposite.SourceOver);
+        }
+
+        // Crisp foreground vectors above everything else
+        var prevTransform = ds.Transform;
+        ds.Transform = Matrix3x2.CreateTranslation(mapOffset.X, mapOffset.Y);
+        if (_highlightedCells.Count > 1)
+            DrawExtentLinks(ds, isBloomPass: false, localVisibleRect);
+        DrawRelocationArcs(ds, isBloomPass: false, localVisibleRect);
+        DrawArrivalRipples(ds, isBloomPass: false, localVisibleRect);
+        ds.Transform = prevTransform;
+        return true;
     }
 
     public void Draw(CanvasControl sender, CanvasDrawingSession ds)
@@ -537,12 +639,8 @@ public sealed class GpuDiskMapRenderer : IDisposable
             if (heat[i] > 0.05f) { hasHeat = true; break; }
         }
 
-        bool hasEffects = hasHeat ||
-                          Animation.Arcs.Count > 0 ||
-                          Animation.Ripples.Count > 0 ||
-                          _highlightedCells.Count > 0 ||
-                          Animation.HoverAlpha > 0.02f;
-        if (!hasEffects) return;
+        bool hasHover = Animation.HoverAlpha > 0.02f && _hoveredCell >= 0;
+        if (!hasHeat && !hasHover) return;
 
         // Half-resolution offscreen render target for ultra-fast GPU Gaussian bloom
         int bw = Math.Max(64, (int)(_width * 0.5f));
@@ -575,16 +673,8 @@ public sealed class GpuDiskMapRenderer : IDisposable
                 }
             }
 
-            // 2. Relocation Bézier arcs + arrival ripples
-            DrawRelocationArcs(bds, isBloomPass: true);
-            DrawArrivalRipples(bds, isBloomPass: true);
-
-            // 3. Extent-link connector arcs for highlighted file
-            if (_highlightedCells.Count > 1)
-                DrawExtentLinks(bds, isBloomPass: true);
-
-            // 4. Hover spotlight glow
-            if (Animation.HoverAlpha > 0.02f && _hoveredCell >= 0)
+            // 2. Hover spotlight glow (arcs, ripples, and extent links render unclipped on the top-level overlay)
+            if (hasHover)
             {
                 var hcol = IsDark
                     ? WinColor.FromArgb((byte)(Animation.HoverAlpha * 110f), 110, 210, 255)
@@ -610,12 +700,6 @@ public sealed class GpuDiskMapRenderer : IDisposable
 
     private void DrawForegroundOverlays(CanvasDrawingSession ds, int count)
     {
-        if (_highlightedCells.Count > 1)
-            DrawExtentLinks(ds, isBloomPass: false);
-
-        DrawRelocationArcs(ds, isBloomPass: false);
-        DrawArrivalRipples(ds, isBloomPass: false);
-
         // Highlighted file cell outlines
         var selColor = ArgbToColor(Palette.Selection);
         foreach (int idx in _highlightedCells)
@@ -673,7 +757,13 @@ public sealed class GpuDiskMapRenderer : IDisposable
         }
     }
 
-    private void DrawRelocationArcs(CanvasDrawingSession ds, bool isBloomPass)
+    private static bool IsPointVisible(Vector2 pt, WinRect? localVisibleRect)
+    {
+        if (localVisibleRect is not { } vis) return true;
+        return pt.X >= vis.Left && pt.X <= vis.Right && pt.Y >= vis.Top && pt.Y <= vis.Bottom;
+    }
+
+    private void DrawRelocationArcs(CanvasDrawingSession ds, bool isBloomPass, WinRect? localVisibleRect)
     {
         var arcs = Animation.Arcs;
         if (arcs.Count == 0) return;
@@ -683,6 +773,8 @@ public sealed class GpuDiskMapRenderer : IDisposable
             var arc = arcs[i];
             var p0 = CellCenter(arc.SourceCell);
             var p2 = CellCenter(arc.DestCell);
+            if (!IsPointVisible(p0, localVisibleRect) || !IsPointVisible(p2, localVisibleRect))
+                continue;
             var mid = (p0 + p2) * 0.5f;
             var delta = p2 - p0;
             float len = delta.Length();
@@ -713,7 +805,7 @@ public sealed class GpuDiskMapRenderer : IDisposable
         }
     }
 
-    private void DrawArrivalRipples(CanvasDrawingSession ds, bool isBloomPass)
+    private void DrawArrivalRipples(CanvasDrawingSession ds, bool isBloomPass, WinRect? localVisibleRect)
     {
         var ripples = Animation.Ripples;
         if (ripples.Count == 0) return;
@@ -721,16 +813,19 @@ public sealed class GpuDiskMapRenderer : IDisposable
         for (int i = 0; i < ripples.Count; i++)
         {
             var r = ripples[i];
+            var center = CellCenter(r.CellIndex);
+            if (!IsPointVisible(center, localVisibleRect))
+                continue;
             float t = Math.Clamp(r.Progress, 0f, 1f);
             float alpha = (1f - t) * (1f - t);
             float radius = 3f + t * 22f;
             var baseCol = r.IsVerified ? ArgbToColor(Palette.Verified) : ArgbToColor(Palette.Moving);
             var col = WinColor.FromArgb((byte)(alpha * (isBloomPass ? 190f : 220f)), baseCol.R, baseCol.G, baseCol.B);
-            ds.DrawCircle(CellCenter(r.CellIndex), radius, col, isBloomPass ? 3.2f : 1.4f);
+            ds.DrawCircle(center, radius, col, isBloomPass ? 3.2f : 1.4f);
         }
     }
 
-    private void DrawExtentLinks(CanvasDrawingSession ds, bool isBloomPass)
+    private void DrawExtentLinks(CanvasDrawingSession ds, bool isBloomPass, WinRect? localVisibleRect)
     {
         // Connect distinct clusters/extents of the highlighted file with graceful luminous curves
         int maxLinks = 24;
@@ -746,6 +841,11 @@ public sealed class GpuDiskMapRenderer : IDisposable
 
             var p0 = CellCenter(prev);
             var p2 = CellCenter(next);
+            if (!IsPointVisible(p0, localVisibleRect) || !IsPointVisible(p2, localVisibleRect))
+            {
+                prev = next;
+                continue;
+            }
             var delta = p2 - p0;
             float len = delta.Length();
             if (len > 8f)
@@ -888,5 +988,15 @@ public sealed class GpuDiskMapRenderer : IDisposable
         _texCols = _texRows = _bloomWidth = _bloomHeight = 0;
     }
 
-    public void Dispose() => DisposeGpuResources();
+    private void DisposeOverlayResources()
+    {
+        _overlayBloomTarget?.Dispose(); _overlayBloomTarget = null;
+        _overlayBloomWidth = _overlayBloomHeight = 0;
+    }
+
+    public void Dispose()
+    {
+        DisposeGpuResources();
+        DisposeOverlayResources();
+    }
 }

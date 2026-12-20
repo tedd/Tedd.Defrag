@@ -55,6 +55,43 @@ internal static class Program
                 else if (action != "stop") Console.WriteLine("Legacy worker: build information unavailable. Submit with the current client or use 'worker start' to replace it when idle.");
                 return 0;
             }
+            if (command == "snapshots")
+            {
+                string action = (parsed.Positionals.ElementAtOrDefault(1) ?? "status").ToLowerInvariant();
+                if (action == "manager")
+                {
+                    VolumeSnapshotManager.OpenWindowsManager();
+                    if (json) PrintJson(new { opened = true });
+                    else Console.WriteLine("Opened Windows System Protection (snapshots manager).");
+                    return 0;
+                }
+                string defaultSnapVolume = Path.GetPathRoot(Environment.SystemDirectory) ?? "C:\\";
+                string snapVolume = VolumeDiscovery.Root(parsed.Positionals.ElementAtOrDefault(2) ?? parsed.Get("volume", defaultSnapVolume));
+                if (action == "status")
+                {
+                    var info = await client.QueryVolumeSnapshotsAsync(snapVolume, startBroker: true) ?? VolumeSnapshotInfo.Unknown();
+                    if (json) PrintJson(new { volume = snapVolume, snapshots = info });
+                    else Console.WriteLine($"{snapVolume}  {SnapshotPolicy.Describe(info)}");
+                    return 0;
+                }
+                if (action == "create")
+                {
+                    var result = await client.CreateVolumeSnapshotAsync(snapVolume);
+                    if (json) PrintJson(result);
+                    else Console.WriteLine(result.Message);
+                    return 0;
+                }
+                if (action == "clear")
+                {
+                    if (!parsed.Has("confirm"))
+                        throw new ArgumentException($"Clearing snapshots permanently deletes all Volume Shadow Copies on {snapVolume}. Pass --confirm to proceed.");
+                    var result = await client.ClearVolumeSnapshotsAsync(snapVolume);
+                    if (json) PrintJson(result);
+                    else Console.WriteLine(result.Message);
+                    return 0;
+                }
+                throw new ArgumentException("Unknown snapshots action. Use status, create, clear, or manager.");
+            }
             if (command == "settings")
             {
                 var current = (await client.Send(new("settings"))).Settings!;
@@ -166,7 +203,8 @@ internal static class Program
             Mode = snapshotMode,
             ExcludeSystemVolumeInformation = !args.Has("include-svi"),
             AlignToVssBlockSize = !args.Has("no-vss-align"),
-            MaxFragmentBytes = checked(args.Long("snapshot-max-fragment-mib", SnapshotPolicy.DefaultMaxFragmentMiB) * 1024 * 1024)
+            MaxFragmentBytes = checked(args.Long("snapshot-max-fragment-mib", SnapshotPolicy.DefaultMaxFragmentMiB) * 1024 * 1024),
+            ClearBeforeAndCreateAfter = args.Has("clear-and-recreate-snapshots")
         };
         return new() { Volume = volume, Operation = operation, Preview = !args.Has("execute"), Resources = resources,
             Snapshots = snapshotPolicy,
@@ -301,6 +339,7 @@ internal static class Program
         --min-fragments 20 --min-file-mib 0 --max-file-mib 0
         --snapshot-mode protect|block|allow    VSS snapshot handling (default: protect)
         --snapshot-max-fragment-mib 64         In protect mode, preserve extents >= N MiB (0 = unlimited)
+        --clear-and-recreate-snapshots         Clear existing VSS snapshots before changes and create one after
         --no-vss-align                         Disable 16 KiB VolSnap destination alignment in protect mode
         --include-svi                          Do not automatically exclude System Volume Information
         --no-update-check       Skip the automatic GitHub release check for this run
@@ -315,6 +354,7 @@ internal static class Program
         NTFS-only operations: OptimizeMft, DirectoryIndexes, ZeroFreeSpace, compression. Windows decides maintenance availability.
 
         jobs list|pause|resume|cancel|watch [id] [--json]
+        snapshots status|create|clear|manager [C:] [--confirm] [--json]
         settings --parallel 2 [--shared|--no-shared] [--per-device 2]
         worker status | start | stop          Inspect, start/refresh, or stop an idle worker
 
@@ -330,7 +370,7 @@ internal sealed class Arguments
     public List<string> Positionals { get; } = [];
     public Arguments(string[] args)
     {
-        string[] flags = ["json", "events", "wait", "execute", "idle-only", "allow-battery", "foreground", "allow-ssd", "confirm-virtual-zero", "shared", "no-shared", "help", "version", "no-update-check", "defer-move-verification", "dedupe", "no-dedupe-verify", "no-vss-align", "include-svi"];
+        string[] flags = ["json", "events", "wait", "execute", "idle-only", "allow-battery", "foreground", "allow-ssd", "confirm-virtual-zero", "confirm", "shared", "no-shared", "help", "version", "no-update-check", "defer-move-verification", "dedupe", "no-dedupe-verify", "no-vss-align", "include-svi", "clear-and-recreate-snapshots"];
         for (int i = 0; i < args.Length; i++)
         {
             if (args[i].Equals("--demo", StringComparison.OrdinalIgnoreCase) || args[i].StartsWith("--demo=", StringComparison.OrdinalIgnoreCase))

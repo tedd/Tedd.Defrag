@@ -148,7 +148,8 @@ internal sealed class Broker
             try
             {
                 var command = await BrokerProtocol.Read<BrokerCommand>(pipe, JobStore.Json, timeout.Token);
-                if (command.Action == "lookup-clusters") timeout.CancelAfter(TimeSpan.FromMinutes(2));
+                if (command.Action is "lookup-clusters" or "snapshot-create" or "snapshot-clear")
+                    timeout.CancelAfter(TimeSpan.FromMinutes(2));
                 BrokerReply reply;
                 try
                 {
@@ -159,6 +160,10 @@ internal sealed class Broker
                         var request = _store.ReadRequest(command.Id);
                         reply = new(true, Region: await Task.Run(() => ClusterLookup.Query(request.Volume,
                             command.StartCluster, command.ClusterCount, timeout.Token), timeout.Token));
+                    }
+                    else if (command.Action is "snapshot-status" or "snapshot-create" or "snapshot-clear")
+                    {
+                        reply = await HandleSnapshotCommand(command, timeout.Token);
                     }
                     else if (hasMemory && command.Action is "get" or "explore")
                     {
@@ -174,6 +179,47 @@ internal sealed class Broker
             catch (Exception e) when (e is IOException or OperationCanceledException) { }
         }
     }
+    private async Task<BrokerReply> HandleSnapshotCommand(BrokerCommand command, CancellationToken token)
+    {
+        bool mutates = command.Action is "snapshot-create" or "snapshot-clear";
+        string root = VolumeDiscovery.Root(command.Volume ?? throw new ArgumentException("Select a local volume."));
+        lock (_sync)
+        {
+            if (_stopping && mutates)
+                throw new InvalidOperationException("The worker is stopping. Retry after it has restarted.");
+            if (mutates && command.ClientBuild != null && command.ClientBuild != BrokerProtocol.BuildVersion)
+                throw new InvalidOperationException($"Worker build {BrokerProtocol.BuildVersion} differs from client build {command.ClientBuild}. Reconnect to the matching worker before modifying snapshots.");
+            if (mutates && HasActiveOrQueuedJobOnVolume(root))
+                throw new InvalidOperationException($"Finish or cancel queued and active jobs on {root} before modifying Volume Shadow Copies.");
+        }
+
+        if (command.Action == "snapshot-status")
+        {
+            var info = await Task.Run(() => VolumeDiscovery.Get(root).Snapshots ?? VolumeSnapshotInfo.Unknown(), token);
+            return new(true, VolumeSnapshots: info);
+        }
+
+        SnapshotActionResult result = command.Action == "snapshot-create"
+            ? await Task.Run(() => VolumeSnapshotManager.Create(root, token), token)
+            : await Task.Run(() => VolumeSnapshotManager.Clear(root, token), token);
+        return new(true, VolumeSnapshots: result.Snapshots, SnapshotAction: result);
+    }
+
+    private bool HasActiveOrQueuedJobOnVolume(string normalizedRoot)
+    {
+        foreach (var queued in _queue)
+            if (string.Equals(VolumeDiscovery.Root(queued.Volume), normalizedRoot, StringComparison.OrdinalIgnoreCase))
+                return true;
+        foreach (var id in _active.Keys)
+        {
+            var snap = _store.ReadSnapshot(id);
+            if (snap != null && !snap.IsTerminal &&
+                string.Equals(VolumeDiscovery.Root(snap.Volume), normalizedRoot, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
     private BrokerReply Handle(BrokerCommand command)
     {
         if (_stopping && command.Action is not ("ping" or "list" or "get" or "explore" or "stop" or "shutdown"))

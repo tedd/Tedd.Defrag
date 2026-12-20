@@ -71,6 +71,8 @@ Jobs carry a `SnapshotPolicy` (configurable in Desktop Settings and CLI):
 
 `ExcludeSystemVolumeInformation` (enabled by default) keeps `<Drive>:\System Volume Information` out of custom relocation, NTFS compression, and ReFS deduplication without preventing Windows-managed maintenance.
 
+Standalone snapshot management (`snapshot-status`, `snapshot-create`, `snapshot-clear`) runs through the elevated broker and refuses mutations while a job is queued or active on the same volume. Creation uses WMI `Win32_ShadowCopy.Create` (`ClientAccessible`); clearing deletes matching per-volume shadow copies via WMI with a `vssadmin.exe delete shadows /for=<drive> /all /quiet` fallback. When `ClearBeforeAndCreateAfter` is enabled on a mutating execution (disallowed in `Block` mode and never executed during `Preview` or pure `Analyze`), `JobExecutor` validates volume readiness first, clears existing shadow copies before scanning/relocation, and creates a fresh shadow copy once optimization completes (reporting `Partial` if post-job snapshot creation fails without losing optimization results). The Desktop Settings card and CLI `snapshots manager` command launch Windows System Protection (`SystemPropertiesProtection.exe`).
+
 ## Execution and recovery
 
 For each custom move:

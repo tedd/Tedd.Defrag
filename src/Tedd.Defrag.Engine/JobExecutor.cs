@@ -53,6 +53,8 @@ public sealed class JobExecutor
     private readonly Func<JobRequest, VolumeInfo, Action<DeduplicationStatistics>, Action, CancellationToken, DeduplicationResult> runDeduplication;
     private readonly Func<VolumeLayout, Action, CancellationToken, CompressionInventoryResult>? readCompressionInventory;
     private readonly Func<FileSystemSupport, IFileSystemDefragger> resolveDefragger;
+    private readonly Func<string, CancellationToken, SnapshotActionResult> clearSnapshots;
+    private readonly Func<string, CancellationToken, SnapshotActionResult> createSnapshot;
 
     public JobExecutor(JobStore store) : this(store, JobVolume.Open) { }
     internal JobExecutor(JobStore store, Func<JobRequest, IJobVolume> openVolume,
@@ -60,7 +62,9 @@ public sealed class JobExecutor
         Func<JobRequest, VolumeInfo, Action<CompressionProgress>, Action, CancellationToken, CompressionResult>? runCompression = null,
         Func<VolumeLayout, Action, CancellationToken, CompressionInventoryResult>? readCompressionInventory = null,
         Func<FileSystemSupport, IFileSystemDefragger>? resolveDefragger = null,
-        Func<JobRequest, VolumeInfo, Action<DeduplicationStatistics>, Action, CancellationToken, DeduplicationResult>? runDeduplication = null)
+        Func<JobRequest, VolumeInfo, Action<DeduplicationStatistics>, Action, CancellationToken, DeduplicationResult>? runDeduplication = null,
+        Func<string, CancellationToken, SnapshotActionResult>? clearSnapshots = null,
+        Func<string, CancellationToken, SnapshotActionResult>? createSnapshot = null)
     {
         this.store = store;
         this.openVolume = openVolume;
@@ -69,6 +73,8 @@ public sealed class JobExecutor
         this.runDeduplication = runDeduplication ?? RefsDeduplication.Run;
         this.readCompressionInventory = readCompressionInventory;
         this.resolveDefragger = resolveDefragger ?? FileSystemDefragger.Get;
+        this.clearSnapshots = clearSnapshots ?? VolumeSnapshotManager.Clear;
+        this.createSnapshot = createSnapshot ?? VolumeSnapshotManager.Create;
     }
 
     public void Run(JobRequest request, CancellationToken token)
@@ -104,6 +110,7 @@ public sealed class JobExecutor
         int fragmentedFileCount = 0;
         long lastFileSummary = -5000;
         WorkProgress? scanWork = null, planningWork = null, executionWork = null;
+        bool clearedSnapshotsBeforeRun = false;
         var explorer = new LayoutExplorerStore(store);
         try
         {
@@ -115,29 +122,54 @@ public sealed class JobExecutor
             FileSystemCapabilities.Validate(volume.Info.FileSystem, request.Operation);
             bool external = FileSystemCapabilities.IsWindowsMaintenance(request.Operation);
             string? maintenanceFlag = external ? WindowsMaintenance.Validate(request, volume.Info) : null;
-            if (volume.Info.Snapshots is { HasSnapshots: true } detectedSnapshots)
-            {
-                AddWarnings([SnapshotPolicy.FormatWarning(volume.Info.Root, detectedSnapshots)]);
-                string? snapshotBlock = SnapshotPolicy.CheckExecutionPolicy(request, volume.Info);
-                if (snapshotBlock != null)
-                {
-                    if (!request.Preview) throw new InvalidOperationException(snapshotBlock);
-                    AddWarnings(["Preview notice: " + snapshotBlock]);
-                }
-                else if (SnapshotPolicy.IsProtectionActive(request, volume.Info))
-                {
-                    AddWarnings([SnapshotPolicy.FormatProtectionActiveWarning(request, volume.Info)]);
-                }
-            }
-            else if (volume.Info.Snapshots is { State: SnapshotDetectionState.Unknown } unknownSnapshots)
-            {
-                AddWarnings([SnapshotPolicy.FormatWarning(volume.Info.Root, unknownSnapshots)]);
-            }
             if (!request.Preview && request.Operation != Operation.Analyze && volume.FileSystem.SupportsDirtyCheck && volume.IsDirty())
                 throw new IOException($"The {volume.Info.FileSystem} volume is dirty. Resolve filesystem errors before optimization.");
             if (!request.Preview && request.Operation is not (Operation.Analyze or Operation.ReTrim or Operation.SlabConsolidate or Operation.Automatic or Operation.ZeroFreeSpace)
                 && volume!.Info.SeekPenalty != true && !request.AllowSsdRelocation)
                 throw new InvalidOperationException("Defragmentation on SSD or unknown media requires explicit opt-in.");
+
+            bool clearAndRecreateSnapshots = request.Snapshots.ClearBeforeAndCreateAfter && SnapshotPolicy.HasMutatingWork(request);
+            if (clearAndRecreateSnapshots)
+            {
+                if (request.Preview)
+                {
+                    AddWarnings([$"Preview notice: Existing Volume Shadow Copies on {volumeInfo.Root} will be cleared before execution, and a fresh snapshot will be created afterward. No snapshots were modified during preview."]);
+                }
+                else
+                {
+                    state = JobState.Running;
+                    progress = 0;
+                    message = $"Clearing Volume Shadow Copies on {volumeInfo.Root} before optimization";
+                    Publish(true);
+                    var clearResult = clearSnapshots(volumeInfo.Root, token);
+                    volumeInfo = volumeInfo with { Snapshots = clearResult.Snapshots };
+                    clearedSnapshotsBeforeRun = true;
+                    AddWarnings([clearResult.Message]);
+                    state = JobState.Scanning;
+                    progress = 0;
+                    message = "Preparing analysis after clearing snapshots";
+                    Publish(true);
+                }
+            }
+
+            if (volumeInfo.Snapshots is { HasSnapshots: true } detectedSnapshots)
+            {
+                AddWarnings([SnapshotPolicy.FormatWarning(volumeInfo.Root, detectedSnapshots)]);
+                string? snapshotBlock = SnapshotPolicy.CheckExecutionPolicy(request, volumeInfo);
+                if (snapshotBlock != null)
+                {
+                    if (!request.Preview) throw new InvalidOperationException(snapshotBlock);
+                    if (!clearAndRecreateSnapshots) AddWarnings(["Preview notice: " + snapshotBlock]);
+                }
+                else if (SnapshotPolicy.IsProtectionActive(request, volumeInfo))
+                {
+                    AddWarnings([SnapshotPolicy.FormatProtectionActiveWarning(request, volumeInfo)]);
+                }
+            }
+            else if (volumeInfo.Snapshots is { State: SnapshotDetectionState.Unknown } unknownSnapshots)
+            {
+                AddWarnings([SnapshotPolicy.FormatWarning(volumeInfo.Root, unknownSnapshots)]);
+            }
             if (request.CompressionTargets.Length > 0 && compressionSupported)
             {
                 state = request.Preview ? JobState.Planning : JobState.Running;
@@ -230,7 +262,7 @@ public sealed class JobExecutor
                 SaveLayoutIndex();
             }
             Publish(true);
-            if (request.Operation == Operation.Analyze) { state = layout!.Complete && compression.FilesFailed == 0 && (deduplicationStats?.FilesFailed ?? 0) == 0 ? JobState.Completed : JobState.Partial; message = CompressionSummary() + DeduplicationSummary() + (layout.Complete ? "Analysis complete. " : "Analysis complete; file coverage is partial. ") + ScopeSummary(); progress = 1; totalProgress = 1; return; }
+            if (request.Operation == Operation.Analyze) { state = layout!.Complete && compression.FilesFailed == 0 && (deduplicationStats?.FilesFailed ?? 0) == 0 ? JobState.Completed : JobState.Partial; message = CompressionSummary() + DeduplicationSummary() + (layout.Complete ? "Analysis complete. " : "Analysis complete; file coverage is partial. ") + ScopeSummary(); progress = 1; totalProgress = 1; CreatePostJobSnapshotIfRequested(); return; }
             if (external || request.Operation == Operation.ZeroFreeSpace)
             {
                 if (request.Preview) { state = JobState.Completed; progress = 1; message = external
@@ -253,6 +285,7 @@ public sealed class JobExecutor
                 state = layout?.Complete == true && compression.FilesFailed == 0 ? JobState.Completed : JobState.Partial; progress = 1; totalProgress = 1;
                 message = CompressionSummary() + (layout == null ? "Windows maintenance completed; allocation map unavailable (see warnings)"
                     : layout.Complete ? "Maintenance completed; allocation map refreshed" : "Windows maintenance completed; allocation map refreshed, file coverage is partial");
+                CreatePostJobSnapshotIfRequested();
                 return;
             }
             if (layout == null) throw new IOException("The allocation layout is unavailable.");
@@ -333,6 +366,42 @@ public sealed class JobExecutor
             progress = result.Progress;
             if (result.TotalProgress.HasValue) totalProgress = result.TotalProgress.Value;
             message = (request.Preview ? "" : CompressionSummary()) + result.Message;
+            CreatePostJobSnapshotIfRequested();
+
+            void CreatePostJobSnapshotIfRequested()
+            {
+                if (!clearedSnapshotsBeforeRun || request.Preview || state is not (JobState.Completed or JobState.Partial))
+                    return;
+                string completionMessage = message;
+                JobState completionState = state;
+                state = JobState.Running;
+                progress = 0.99;
+                message = $"Creating a new Volume Shadow Copy on {volumeInfo!.Root}";
+                Publish(true);
+                try
+                {
+                    var created = createSnapshot(volumeInfo.Root, token);
+                    volumeInfo = volumeInfo with { Snapshots = created.Snapshots };
+                    AddWarnings([created.Message]);
+                    state = completionState;
+                    progress = 1;
+                    totalProgress = 1;
+                    message = string.IsNullOrWhiteSpace(completionMessage)
+                        ? created.Message
+                        : completionMessage.TrimEnd() + " " + created.Message;
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception e)
+                {
+                    AddWarnings([$"Optimization finished, but creating a post-job Volume Shadow Copy failed: {e.Message}"]);
+                    state = JobState.Partial;
+                    progress = 1;
+                    totalProgress = 1;
+                    message = string.IsNullOrWhiteSpace(completionMessage)
+                        ? $"Post-job snapshot creation failed: {e.Message}"
+                        : completionMessage.TrimEnd() + $" Post-job snapshot creation failed: {e.Message}";
+                }
+            }
 
             VolumeLayout? ScanVolume()
             {
@@ -348,13 +417,16 @@ public sealed class JobExecutor
             VolumeLayout ReadScan()
             {
                 scanMap = null;
-                return volume.Scan(request, ScanProgress, Checkpoint, token, p => scanWork = p, update =>
+                var observed = volume.Scan(request, ScanProgress, Checkpoint, token, p => scanWork = p, update =>
                 {
                     bool first = scanMap == null;
                     scanMap ??= new ScanMapBuilder(update.TotalClusters, map);
                     scanMap.Apply(update);
                     Publish(first);
                 });
+                return volumeInfo != null && !Equals(observed.Volume.Snapshots, volumeInfo.Snapshots)
+                    ? observed with { Volume = observed.Volume with { Snapshots = volumeInfo.Snapshots } }
+                    : observed;
             }
             VolumeLayout InspectCompression(VolumeLayout observed)
             {
@@ -392,10 +464,19 @@ public sealed class JobExecutor
                 return observed;
             }
         }
-        catch (OperationCanceledException e) { state = JobState.Cancelled; message = string.IsNullOrEmpty(e.Message) ? "Cancelled at a safe boundary" : e.Message; }
-        catch (TimeoutException) { state = JobState.Partial; message = "Execution time budget reached"; }
+        catch (OperationCanceledException e)
+        {
+            if (clearedSnapshotsBeforeRun) AddWarnings(["Volume Shadow Copies were cleared before this run, and no replacement snapshot was created because the job was cancelled."]);
+            state = JobState.Cancelled; message = string.IsNullOrEmpty(e.Message) ? "Cancelled at a safe boundary" : e.Message;
+        }
+        catch (TimeoutException)
+        {
+            if (clearedSnapshotsBeforeRun) AddWarnings(["Volume Shadow Copies were cleared before this run, and no replacement snapshot was created because the time limit was reached."]);
+            state = JobState.Partial; message = "Execution time budget reached";
+        }
         catch (Exception e)
         {
+            if (clearedSnapshotsBeforeRun) AddWarnings(["Volume Shadow Copies were cleared before this run, and no replacement snapshot was created because the job failed."]);
             state = JobState.Failed; message = e.Message;
             try { File.WriteAllText(Path.Combine(store.JobDirectory(request.Id), "error.txt"), e.ToString()); } catch (IOException) { }
         }

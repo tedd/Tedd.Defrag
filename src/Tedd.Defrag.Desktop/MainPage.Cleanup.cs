@@ -22,11 +22,14 @@ public partial class MainPage
 
     private void ShowPage(PageView page)
     {
-        OverviewContent.IsVisible = ActionContent.IsVisible = page == PageView.Overview;
+        bool showOverview = page == PageView.Overview;
+        OverviewContent.IsVisible = ActionContent.IsVisible = showOverview;
+        MapEffectsOverlay.IsVisible = showOverview;
         CleanupContent.IsVisible = page == PageView.Cleanup;
         SettingsContent.IsVisible = page == PageView.Settings;
-        _scheduler.SetSurfaceVisible(page == PageView.Overview);
-        SetNavigationSelected(OverviewButton, page == PageView.Overview);
+        _scheduler.SetSurfaceVisible(showOverview);
+        if (showOverview) InvalidateMapEffectsOverlayIfNeeded();
+        SetNavigationSelected(OverviewButton, showOverview);
         SetNavigationSelected(CleanupButton, page == PageView.Cleanup);
         SetNavigationSelected(SettingsButton, page == PageView.Settings);
         if (page == PageView.Cleanup && _cleanupTargets == null && !CleanupBusy) _ = ScanCleanup();

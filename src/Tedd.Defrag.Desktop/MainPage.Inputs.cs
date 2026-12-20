@@ -80,6 +80,7 @@ public partial class MainPage
             bool protectSnapshots = SelectedSnapshotMode() == SnapshotHandlingMode.Protect;
             AlignVssSwitch.IsEnabled = protectSnapshots;
             SnapshotMaxFragmentEntry.IsEnabled = protectSnapshots;
+            ClearAndRecreateSnapshotsCheckBox.IsEnabled = SelectedSnapshotMode() != SnapshotHandlingMode.Block;
             SaveConcurrencyButton.IsEnabled = ParallelEntry.IsInputValid;
         }
         finally { updatingInputs = false; }

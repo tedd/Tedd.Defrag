@@ -31,7 +31,7 @@ public partial class MainPage : ContentPage
     private CompressionEditorItem? _editingCompressionRule;
     private VolumeInfo[] _volumes = [];
     private VolumeInfo? _volume;
-    private bool _polling, _refreshing, _submitting;
+    private bool _polling, _refreshing, _submitting, _managingSnapshots;
     private bool _updateCheckStarted;
     private int _shuttingDown;
     private WinUIWindow? _winUiWindow;
@@ -51,6 +51,8 @@ public partial class MainPage : ContentPage
     private int _hoveredMapCell = -1;
     private long _mapGestureViewportStart, _pendingPanStart;
     private MapPointerInput? _mapInput, _overviewInput;
+    private Microsoft.Graphics.Canvas.UI.Xaml.CanvasControl? _diskMapNativeCanvas;
+    private bool _overlayHadContent;
     private ulong? _selectedMapFileId;
     private string? _selectedMapPath;
     private string _selectedMapStream = "";
@@ -87,9 +89,13 @@ public partial class MainPage : ContentPage
         _scheduler = new GpuRenderScheduler(OnAnimationTick, InvalidateGpuCanvases);
         DiskMap.CreateResources += (sender, _) => _map.CreateResources(sender);
         DiskMap.Draw += (sender, args) => _map.Draw(sender, args.DrawingSession);
+        MapEffectsOverlay.CreateResources += (sender, _) => _map.CreateOverlayResources(sender);
+        MapEffectsOverlay.Draw += OnDrawMapEffectsOverlay;
         MapOverview.CreateResources += (sender, _) => _overview.CreateResources(sender);
         MapOverview.Draw += (sender, args) => _overview.Draw(sender, args.DrawingSession, _map.Animation);
         DiskMap.SizeChanged += (_, _) => RedrawMap();
+        MapEffectsOverlay.SizeChanged += (_, _) => InvalidateMapEffectsOverlayIfNeeded();
+        OverviewContent.Scrolled += (_, _) => InvalidateMapEffectsOverlayIfNeeded();
         MapOverview.SizeChanged += (_, _) => RedrawOverview();
         DiskMap.NativeCanvasChanged += OnDiskMapNativeCanvasChanged;
         MapOverview.NativeCanvasChanged += OnMapOverviewNativeCanvasChanged;
@@ -273,6 +279,11 @@ public partial class MainPage : ContentPage
         _scheduler.Dispose();
         DetachWindowHooks();
         _winUiWindow = null;
+        if (_diskMapNativeCanvas != null)
+        {
+            _diskMapNativeCanvas.EffectiveViewportChanged -= OnDiskMapEffectiveViewportChanged;
+            _diskMapNativeCanvas = null;
+        }
         _mapInput?.Dispose(); _mapInput = null;
         _overviewInput?.Dispose(); _overviewInput = null;
         _map.Dispose();
@@ -322,6 +333,52 @@ public partial class MainPage : ContentPage
         if (Volatile.Read(ref _shuttingDown) != 0) return;
         DiskMap.Invalidate();
         MapOverview.Invalidate();
+        InvalidateMapEffectsOverlayIfNeeded();
+    }
+
+    private void InvalidateMapEffectsOverlayIfNeeded()
+    {
+        if (Volatile.Read(ref _shuttingDown) != 0) return;
+        if (_map.HasOverlayEffects || _overlayHadContent)
+            MapEffectsOverlay.Invalidate();
+    }
+
+    private void OnDrawMapEffectsOverlay(Microsoft.Graphics.Canvas.UI.Xaml.CanvasControl sender, Microsoft.Graphics.Canvas.UI.Xaml.CanvasDrawEventArgs args)
+    {
+        if (!OverviewContent.IsVisible || !_map.HasOverlayEffects)
+        {
+            _overlayHadContent = false;
+            return;
+        }
+
+        var mapCanvas = DiskMap.NativeCanvas;
+        if (mapCanvas == null || !mapCanvas.IsLoaded || !sender.IsLoaded || mapCanvas.ActualWidth <= 1 || mapCanvas.ActualHeight <= 1)
+        {
+            _overlayHadContent = false;
+            return;
+        }
+
+        System.Numerics.Vector2 mapOffset;
+        global::Windows.Foundation.Rect? visibleClip = null;
+        try
+        {
+            var origin = mapCanvas.TransformToVisual(sender).TransformPoint(new global::Windows.Foundation.Point(0, 0));
+            mapOffset = new System.Numerics.Vector2((float)origin.X, (float)origin.Y);
+
+            if (OverviewContent.Handler?.PlatformView is Microsoft.UI.Xaml.FrameworkElement scrollElement &&
+                scrollElement.IsLoaded && scrollElement.ActualWidth > 1 && scrollElement.ActualHeight > 1)
+            {
+                var scrollOrigin = scrollElement.TransformToVisual(sender).TransformPoint(new global::Windows.Foundation.Point(0, 0));
+                visibleClip = new global::Windows.Foundation.Rect(scrollOrigin.X, scrollOrigin.Y, scrollElement.ActualWidth, scrollElement.ActualHeight);
+            }
+        }
+        catch
+        {
+            _overlayHadContent = false;
+            return;
+        }
+
+        _overlayHadContent = _map.DrawOverlay(sender, args.DrawingSession, mapOffset, (float)mapCanvas.ActualWidth, (float)mapCanvas.ActualHeight, visibleClip);
     }
 
     private void SyncOverviewAnimationBounds(bool snap = false)
@@ -590,6 +647,8 @@ public partial class MainPage : ContentPage
         }
         UpdateVolumeActions();
         _ = Poll();
+        if (volume != null && EffectiveSnapshots(volume, CurrentSession) is null or { State: SnapshotDetectionState.Unknown })
+            _ = TryRefreshSnapshotsFromRunningBroker(volume);
     }
     private void SetModeBadge(string text, string surfaceKey, string lineKey, string textKey)
     {
@@ -609,9 +668,14 @@ public partial class MainPage : ContentPage
         PauseButton.Text = session?.Snapshot?.Id == session?.JobId && session?.Snapshot?.State == JobState.Paused ? "Resume" : "Pause";
         DetailsButton.IsVisible = session?.Snapshot != null || _submitting;
         ViewReportButton.IsVisible = !_submitting && session?.Snapshot is { IsTerminal: true };
-        bool available = !_submitting && !jobActive && _volume != null && FileSystemCapabilities.IsSupported(_volume.FileSystem);
+        bool available = !_submitting && !_managingSnapshots && !jobActive && _volume != null && FileSystemCapabilities.IsSupported(_volume.FileSystem);
         AnalyzeButton.IsEnabled = available && InvalidInput(Operation.Analyze) == null;
         PreviewButton.IsEnabled = OptimizeButton.IsEnabled = available && InvalidInput(_selectedPolicy.Operation) == null && FileSystemCapabilities.Supports(_volume!.FileSystem, _selectedPolicy.Operation);
+        bool supportsVss = _volume != null && (FileSystemCapabilities.IsNtfs(_volume.FileSystem) || FileSystemCapabilities.IsRefs(_volume.FileSystem));
+        bool canManageSnapshots = !_submitting && !_managingSnapshots && !jobActive && supportsVss;
+        if (CreateSnapshotButton != null) CreateSnapshotButton.IsEnabled = canManageSnapshots;
+        if (ClearSnapshotsButton != null)
+            ClearSnapshotsButton.IsEnabled = canManageSnapshots && EffectiveSnapshots(_volume, session) is not { State: SnapshotDetectionState.None };
         var invalid = InvalidInput(_selectedPolicy.Operation);
         SettingsInputError.Text = invalid == null ? "" : $"{invalid.FieldName}: {invalid.Error}";
         SettingsInputError.IsVisible = invalid != null;
@@ -681,7 +745,8 @@ public partial class MainPage : ContentPage
             if (!preview)
             {
                 var effectiveVolume = EffectiveVolumeWithSnapshots(_volume!, CurrentSession);
-                if (SnapshotPolicy.CheckExecutionPolicy(request, effectiveVolume) is { } snapshotBlock)
+                if (!request.Snapshots.ClearBeforeAndCreateAfter &&
+                    SnapshotPolicy.CheckExecutionPolicy(request, effectiveVolume) is { } snapshotBlock)
                 {
                     if (await DisplayAlertAsync("Blocked by snapshot settings", snapshotBlock, "Open Settings", "Close"))
                         ShowPage(PageView.Settings);
@@ -697,7 +762,11 @@ public partial class MainPage : ContentPage
                     : $"\n\nScope: included files only ({request.SelectedPaths.Length:N0} rules). Other files will not be moved.";
                 if (_volume?.SeekPenalty != true && operation is not (Operation.ReTrim or Operation.SlabConsolidate or Operation.Automatic or Operation.ZeroFreeSpace))
                     details += "\n\nThis is SSD or unknown media. Relocation adds writes. Greater logical contiguity can reduce host I/O requests, but the device controls internal placement. Review the previewed write estimate.";
-                if (effectiveVolume.Snapshots is { HasSnapshots: true } activeSnapshots)
+                if (request.Snapshots.ClearBeforeAndCreateAfter && SnapshotPolicy.HasMutatingWork(request))
+                {
+                    details += $"\n\nSnapshots: Existing Volume Shadow Copies on {effectiveVolume.Root} will be permanently cleared before optimization begins, and a new shadow copy will be created after optimization finishes.";
+                }
+                else if (effectiveVolume.Snapshots is { HasSnapshots: true } activeSnapshots)
                 {
                     details += "\n\n" + SnapshotPolicy.FormatWarning(effectiveVolume.Root, activeSnapshots);
                     if (SnapshotPolicy.IsProtectionActive(request, effectiveVolume))
@@ -1306,6 +1375,7 @@ public partial class MainPage : ContentPage
             MinFileSizeEntry.Text = settings.MinimumFileMiB ?? "";
             MaxFileSizeEntry.Text = settings.MaximumFileMiB ?? "";
             SnapshotModePicker.SelectedIndex = SnapshotModeToIndex(settings.SnapshotMode);
+            ClearAndRecreateSnapshotsCheckBox.IsChecked = settings.ClearSnapshotsBeforeAndCreateAfter;
             ExcludeSviSwitch.IsToggled = settings.ExcludeSystemVolumeInformation;
             AlignVssSwitch.IsToggled = settings.AlignToVssBlockSize;
             SnapshotMaxFragmentEntry.Text = ValueOrDefault(settings.SnapshotMaxFragmentMiB, SnapshotPolicy.DefaultMaxFragmentMiB.ToString(CultureInfo.InvariantCulture));
@@ -1381,7 +1451,8 @@ public partial class MainPage : ContentPage
                 SnapshotMode = SelectedSnapshotMode(),
                 ExcludeSystemVolumeInformation = ExcludeSviSwitch.IsToggled,
                 AlignToVssBlockSize = AlignVssSwitch.IsToggled,
-                SnapshotMaxFragmentMiB = SnapshotMaxFragmentEntry.Text ?? SnapshotPolicy.DefaultMaxFragmentMiB.ToString(CultureInfo.InvariantCulture)
+                SnapshotMaxFragmentMiB = SnapshotMaxFragmentEntry.Text ?? SnapshotPolicy.DefaultMaxFragmentMiB.ToString(CultureInfo.InvariantCulture),
+                ClearSnapshotsBeforeAndCreateAfter = ClearAndRecreateSnapshotsCheckBox.IsChecked
             });
         }
         catch (Exception exception)
@@ -1399,6 +1470,114 @@ public partial class MainPage : ContentPage
         RefreshScopeSummary();
         SaveDesktopSettings();
     }
+    private void OnToggleClearAndRecreateSnapshots(object? sender, EventArgs e)
+    {
+        if (ClearAndRecreateSnapshotsCheckBox == null || !ClearAndRecreateSnapshotsCheckBox.IsEnabled) return;
+        ClearAndRecreateSnapshotsCheckBox.IsChecked = !ClearAndRecreateSnapshotsCheckBox.IsChecked;
+    }
+    private async void OnCreateSnapshot(object? sender, EventArgs e)
+    {
+        if (_managingSnapshots || _submitting || _volume is not { } volume) return;
+        var session = SessionFor(volume);
+        if (HasActiveJob(session)) return;
+        _managingSnapshots = true;
+        UpdateVolumeActions();
+        SnapshotVolumeStatus.Text = $"{volume.Root}: Creating Volume Shadow Copy…";
+        FooterStatus.Text = $"●  {volume.Root} · Creating Volume Shadow Copy…";
+        try
+        {
+            var result = await _client.CreateVolumeSnapshotAsync(volume.Root);
+            session.ObservedSnapshots = result.Snapshots;
+            UpdateSnapshotStatusDisplay(_volume, CurrentSession);
+            RenderRecommendation(CurrentSession?.LayoutSnapshot);
+            FooterStatus.Text = $"●  {result.Message}";
+            await DisplayAlertAsync("Snapshot created", result.Message, "OK");
+        }
+        catch (Exception ex)
+        {
+            UpdateSnapshotStatusDisplay(_volume, CurrentSession);
+            FooterStatus.Text = $"●  Snapshot creation failed · {ex.Message}";
+            await DisplayAlertAsync("Could not create snapshot", ex.Message, "Close");
+        }
+        finally
+        {
+            _managingSnapshots = false;
+            UpdateVolumeActions();
+        }
+    }
+    private async void OnClearSnapshots(object? sender, EventArgs e)
+    {
+        if (_managingSnapshots || _submitting || _volume is not { } volume) return;
+        var session = SessionFor(volume);
+        if (HasActiveJob(session)) return;
+        var current = EffectiveSnapshots(volume, session);
+        string statusLine = current is { HasSnapshots: true }
+            ? $"Current status: {SnapshotPolicy.Describe(current)}.\n\n"
+            : "";
+        bool confirmed = await DisplayAlertAsync(
+            $"Clear snapshots on {volume.Root}?",
+            $"{statusLine}This permanently deletes all Volume Shadow Copies (including System Restore points and Previous Versions) on {volume.Root}. This cannot be undone.",
+            "Clear snapshots",
+            "Cancel");
+        if (!confirmed) return;
+
+        _managingSnapshots = true;
+        UpdateVolumeActions();
+        SnapshotVolumeStatus.Text = $"{volume.Root}: Clearing Volume Shadow Copies…";
+        FooterStatus.Text = $"●  {volume.Root} · Clearing Volume Shadow Copies…";
+        try
+        {
+            var result = await _client.ClearVolumeSnapshotsAsync(volume.Root);
+            session.ObservedSnapshots = result.Snapshots;
+            UpdateSnapshotStatusDisplay(_volume, CurrentSession);
+            RenderRecommendation(CurrentSession?.LayoutSnapshot);
+            FooterStatus.Text = $"●  {result.Message}";
+            await DisplayAlertAsync("Snapshots cleared", result.Message, "OK");
+        }
+        catch (Exception ex)
+        {
+            UpdateSnapshotStatusDisplay(_volume, CurrentSession);
+            FooterStatus.Text = $"●  Clearing snapshots failed · {ex.Message}";
+            await DisplayAlertAsync("Could not clear snapshots", ex.Message, "Close");
+        }
+        finally
+        {
+            _managingSnapshots = false;
+            UpdateVolumeActions();
+        }
+    }
+    private async void OnOpenWindowsSnapshotManager(object? sender, EventArgs e)
+    {
+        try
+        {
+            VolumeSnapshotManager.OpenWindowsManager();
+        }
+        catch (Exception ex)
+        {
+            await DisplayAlertAsync("Windows snapshots manager", ex.Message, "Close");
+        }
+    }
+    private async Task TryRefreshSnapshotsFromRunningBroker(VolumeInfo volume)
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            var info = await _client.QueryVolumeSnapshotsAsync(volume.Root, startBroker: false, token: timeout.Token);
+            if (info == null) return;
+            var session = SessionFor(volume);
+            session.ObservedSnapshots = info;
+            if (Equals(_volume?.Id, volume.Id))
+            {
+                UpdateSnapshotStatusDisplay(_volume, session);
+                RenderRecommendation(session.LayoutSnapshot);
+                UpdateVolumeActions();
+            }
+        }
+        catch
+        {
+            // Broker is not running yet; keep the current status without prompting for elevation.
+        }
+    }
     private SnapshotHandlingMode SelectedSnapshotMode() => SnapshotModePicker?.SelectedIndex switch
     {
         1 => SnapshotHandlingMode.Block,
@@ -1411,15 +1590,20 @@ public partial class MainPage : ContentPage
         SnapshotHandlingMode.Allow => 2,
         _ => 0
     };
-    private SnapshotPolicy CurrentSnapshotPolicy() => new()
+    private SnapshotPolicy CurrentSnapshotPolicy()
     {
-        Mode = SelectedSnapshotMode(),
-        ExcludeSystemVolumeInformation = ExcludeSviSwitch?.IsToggled ?? true,
-        AlignToVssBlockSize = AlignVssSwitch?.IsToggled ?? true,
-        MaxFragmentBytes = SnapshotMaxFragmentEntry != null && SnapshotMaxFragmentEntry.IsInputValid
-            ? InputBytes(SnapshotMaxFragmentEntry)
-            : SnapshotPolicy.DefaultMaxFragmentMiB * 1024L * 1024
-    };
+        var mode = SelectedSnapshotMode();
+        return new()
+        {
+            Mode = mode,
+            ExcludeSystemVolumeInformation = ExcludeSviSwitch?.IsToggled ?? true,
+            AlignToVssBlockSize = AlignVssSwitch?.IsToggled ?? true,
+            MaxFragmentBytes = SnapshotMaxFragmentEntry != null && SnapshotMaxFragmentEntry.IsInputValid
+                ? InputBytes(SnapshotMaxFragmentEntry)
+                : SnapshotPolicy.DefaultMaxFragmentMiB * 1024L * 1024,
+            ClearBeforeAndCreateAfter = mode != SnapshotHandlingMode.Block && (ClearAndRecreateSnapshotsCheckBox?.IsChecked ?? false)
+        };
+    }
     private void UpdateSnapshotModeDescription()
     {
         if (SnapshotModeDescription == null) return;
@@ -1615,10 +1799,19 @@ public partial class MainPage : ContentPage
     }
     private void OnDiskMapNativeCanvasChanged(object? sender, Microsoft.Graphics.Canvas.UI.Xaml.CanvasControl? view)
     {
+        if (_diskMapNativeCanvas != null)
+            _diskMapNativeCanvas.EffectiveViewportChanged -= OnDiskMapEffectiveViewportChanged;
+        _diskMapNativeCanvas = view;
+        if (_diskMapNativeCanvas != null)
+            _diskMapNativeCanvas.EffectiveViewportChanged += OnDiskMapEffectiveViewportChanged;
+
         _mapInput?.Dispose(); _mapInput = null;
         if (view != null)
             _mapInput = new(view, StartMapInteraction, DragMapInteraction, EndMapInteraction, CancelMapInteraction, HoverMap, ZoomMapAtPointer, LeaveMap);
     }
+
+    private void OnDiskMapEffectiveViewportChanged(Microsoft.UI.Xaml.FrameworkElement sender, Microsoft.UI.Xaml.EffectiveViewportChangedEventArgs args)
+        => InvalidateMapEffectsOverlayIfNeeded();
     private void OnMapOverviewNativeCanvasChanged(object? sender, Microsoft.Graphics.Canvas.UI.Xaml.CanvasControl? view)
     {
         _overviewInput?.Dispose(); _overviewInput = null;
@@ -1674,6 +1867,8 @@ public partial class MainPage : ContentPage
         if (_compressionRules.Count > 0) details.Add($"{_compressionRules.Count:N0} compression {(_compressionRules.Count == 1 ? "rule" : "rules")}");
         if (SelectedSnapshotMode() is var snapshotMode && snapshotMode != SnapshotHandlingMode.Protect)
             details.Add(snapshotMode == SnapshotHandlingMode.Block ? "snapshots blocked" : "snapshots warn-only");
+        if (CurrentSnapshotPolicy().ClearBeforeAndCreateAfter)
+            details.Add("clear + recreate snapshots");
         details.Add($"{fragments}+ fragments");
         if (sizeFiltered) details.Add("size-filtered");
         ScopeSummary.Text = string.Join(" · ", details);

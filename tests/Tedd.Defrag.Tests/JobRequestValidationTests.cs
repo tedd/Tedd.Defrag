@@ -64,6 +64,13 @@ public sealed class JobRequestValidationTests
         var invalidMode = new JobRequest { Volume = @"V:\", Snapshots = new SnapshotPolicy { Mode = (SnapshotHandlingMode)99 } };
         Assert.Throws<ArgumentException>(invalidMode.Validate);
 
+        var conflictingBlock = new JobRequest
+        {
+            Volume = @"V:\",
+            Snapshots = new SnapshotPolicy { Mode = SnapshotHandlingMode.Block, ClearBeforeAndCreateAfter = true }
+        };
+        Assert.Throws<ArgumentException>(conflictingBlock.Validate);
+
         var valid = new JobRequest
         {
             Volume = @"V:\",
@@ -72,7 +79,8 @@ public sealed class JobRequestValidationTests
                 Mode = SnapshotHandlingMode.Protect,
                 ExcludeSystemVolumeInformation = true,
                 AlignToVssBlockSize = true,
-                MaxFragmentBytes = 64L * 1024 * 1024
+                MaxFragmentBytes = 64L * 1024 * 1024,
+                ClearBeforeAndCreateAfter = true
             }
         };
         var restored = JsonSerializer.Deserialize<JobRequest>(JsonSerializer.Serialize(valid, JobStore.Json), JobStore.Json)!;

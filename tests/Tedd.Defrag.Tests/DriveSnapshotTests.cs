@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
+using Tedd.Defrag.Client;
 using Tedd.Defrag.Core;
 using Tedd.Defrag.Engine;
 using Tedd.Defrag.Maintenance;
@@ -380,14 +381,200 @@ public sealed class DriveSnapshotTests
         Assert.DoesNotContain(drive.MoveHistory, m => m.Move.FileId == blocker.FileId);
     }
 
-    private static JobSnapshot RunOnFakeDrive(FakeDrive.FakeDrive drive, JobRequest request)
+    [Fact]
+    public void ClearBeforeAndCreateAfterClearsBeforePackAndCreatesFreshSnapshotAfter()
+    {
+        var drive = new FakeDriveBuilder(totalClusters: 128, bytesPerCluster: 4096)
+            .WithFile(@"Data\a.bin", [new Extent(0, 40, 4), new Extent(4, 80, 4)])
+            .Drive;
+        drive.Info = drive.Info with { Snapshots = ActiveSnapshots };
+
+        var events = new List<string>();
+        var freshSnapshot = new VolumeSnapshotInfo(SnapshotDetectionState.Present, Count: 1, Detail: "Fresh post-defrag snapshot");
+
+        var request = new JobRequest
+        {
+            Volume = @"V:\",
+            Operation = Operation.Pack,
+            Preview = false,
+            Snapshots = new SnapshotPolicy
+            {
+                Mode = SnapshotHandlingMode.Protect,
+                ClearBeforeAndCreateAfter = true
+            }
+        };
+
+        var result = RunOnFakeDrive(drive, request,
+            clearSnapshots: (root, _) =>
+            {
+                events.Add("clear:" + root);
+                drive.Info = drive.Info with { Snapshots = VolumeSnapshotInfo.None() };
+                return new SnapshotActionResult(root, VolumeSnapshotInfo.None(), 2, null, $"Cleared 2 Volume Shadow Copies on {root}.");
+            },
+            createSnapshot: (root, _) =>
+            {
+                events.Add("create:" + root);
+                drive.Info = drive.Info with { Snapshots = freshSnapshot };
+                return new SnapshotActionResult(root, freshSnapshot, 1, "{fresh-id}", $"Created a new Volume Shadow Copy on {root}.");
+            });
+
+        Assert.Equal(JobState.Completed, result.State);
+        Assert.Equal(["clear:V:\\", "create:V:\\"], events);
+        Assert.NotEmpty(drive.MoveHistory);
+        Assert.Equal(freshSnapshot, result.Snapshots);
+        Assert.Contains("Created a new Volume Shadow Copy", result.Message);
+        Assert.Contains(result.Warnings!, w => w.Contains("Cleared 2 Volume Shadow Copies"));
+    }
+
+    [Fact]
+    public void ClearBeforeAndCreateAfterNeverModifiesSnapshotsOnPreviewAnalyzeOrDirtyValidationFailure()
+    {
+        var drive = new FakeDriveBuilder(totalClusters: 128, bytesPerCluster: 4096)
+            .WithFile(@"Data\a.bin", [new Extent(0, 40, 4), new Extent(4, 80, 4)])
+            .Drive;
+        drive.Info = drive.Info with { Snapshots = ActiveSnapshots };
+
+        int clearCalls = 0, createCalls = 0;
+        SnapshotActionResult OnClear(string root, CancellationToken _) { clearCalls++; return new(root, VolumeSnapshotInfo.None(), 2, null, "Cleared"); }
+        SnapshotActionResult OnCreate(string root, CancellationToken _) { createCalls++; return new(root, ActiveSnapshots, 1, "{id}", "Created"); }
+
+        // Preview must not modify snapshots.
+        var preview = RunOnFakeDrive(drive, new JobRequest
+        {
+            Volume = @"V:\",
+            Operation = Operation.Pack,
+            Preview = true,
+            Snapshots = new SnapshotPolicy { Mode = SnapshotHandlingMode.Protect, ClearBeforeAndCreateAfter = true }
+        }, OnClear, OnCreate);
+        Assert.Equal(JobState.Completed, preview.State);
+        Assert.Equal(0, clearCalls);
+        Assert.Equal(0, createCalls);
+        Assert.Contains(preview.Warnings!, w => w.Contains("Preview notice:") && w.Contains("cleared before execution"));
+
+        // Read-only Analyze must not modify snapshots.
+        var analyze = RunOnFakeDrive(drive, new JobRequest
+        {
+            Volume = @"V:\",
+            Operation = Operation.Analyze,
+            Preview = false,
+            Snapshots = new SnapshotPolicy { Mode = SnapshotHandlingMode.Protect, ClearBeforeAndCreateAfter = true }
+        }, OnClear, OnCreate);
+        Assert.Equal(JobState.Completed, analyze.State);
+        Assert.Equal(0, clearCalls);
+        Assert.Equal(0, createCalls);
+
+        // Dirty volume fails before clearing existing snapshots.
+        drive.Dirty = true;
+        var dirty = RunOnFakeDrive(drive, new JobRequest
+        {
+            Volume = @"V:\",
+            Operation = Operation.Pack,
+            Preview = false,
+            Snapshots = new SnapshotPolicy { Mode = SnapshotHandlingMode.Protect, ClearBeforeAndCreateAfter = true }
+        }, OnClear, OnCreate);
+        Assert.Equal(JobState.Failed, dirty.State);
+        Assert.Equal(0, clearCalls);
+        Assert.Equal(0, createCalls);
+    }
+
+    [Fact]
+    public void PostJobSnapshotFailurePreservesRelocationAndMarksResultPartial()
+    {
+        var drive = new FakeDriveBuilder(totalClusters: 128, bytesPerCluster: 4096)
+            .WithFile(@"Data\a.bin", [new Extent(0, 40, 4), new Extent(4, 80, 4)])
+            .Drive;
+        drive.Info = drive.Info with { Snapshots = ActiveSnapshots };
+
+        var result = RunOnFakeDrive(drive, new JobRequest
+        {
+            Volume = @"V:\",
+            Operation = Operation.Pack,
+            Preview = false,
+            Snapshots = new SnapshotPolicy { Mode = SnapshotHandlingMode.Protect, ClearBeforeAndCreateAfter = true }
+        },
+        clearSnapshots: (root, _) => new(root, VolumeSnapshotInfo.None(), 2, null, $"Cleared 2 Volume Shadow Copies on {root}."),
+        createSnapshot: (_, _) => throw new IOException("Insufficient shadow storage space."));
+
+        Assert.Equal(JobState.Partial, result.State);
+        Assert.NotEmpty(drive.MoveHistory);
+        Assert.Contains("Post-job snapshot creation failed", result.Message);
+        Assert.Contains(result.Warnings!, w => w.Contains("Insufficient shadow storage space."));
+    }
+
+    [Fact]
+    public void BuildManagerStartInfoPrefersSystemPropertiesProtectionAndFallsBackToControlPanel()
+    {
+        var direct = VolumeSnapshotManager.BuildManagerStartInfo(_ => true, @"C:\Windows\System32");
+        Assert.Equal(@"C:\Windows\System32\SystemPropertiesProtection.exe", direct.FileName);
+        Assert.True(direct.UseShellExecute);
+
+        var fallback = VolumeSnapshotManager.BuildManagerStartInfo(_ => false, @"C:\Windows\System32");
+        Assert.Equal(@"C:\Windows\System32\control.exe", fallback.FileName);
+        Assert.Equal("sysdm.cpl,,4", fallback.Arguments);
+        Assert.True(fallback.UseShellExecute);
+    }
+
+    [Fact]
+    public void CreateExceptionForCodeTranslatesVssErrorCodes()
+    {
+        Assert.IsType<UnauthorizedAccessException>(VolumeSnapshotManager.CreateExceptionForCode(1, @"C:\"));
+        Assert.IsType<NotSupportedException>(VolumeSnapshotManager.CreateExceptionForCode(4, @"E:\"));
+        var storageErr = Assert.IsType<IOException>(VolumeSnapshotManager.CreateExceptionForCode(6, @"C:\"));
+        Assert.Contains("shadow storage", storageErr.Message, StringComparison.OrdinalIgnoreCase);
+        var maxErr = Assert.IsType<IOException>(VolumeSnapshotManager.CreateExceptionForCode(8, @"C:\"));
+        Assert.Contains("Maximum number", maxErr.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task DefragClientSendsSnapshotStatusCreateAndClearCommands()
+    {
+        var received = new List<BrokerCommand>();
+        var createdInfo = new VolumeSnapshotInfo(SnapshotDetectionState.Present, 1);
+        var client = new DefragClient(
+            (command, _) =>
+            {
+                received.Add(command);
+                return command.Action switch
+                {
+                    "ping" => Task.FromResult(new BrokerReply(true, Worker: new WorkerIdentity(BrokerProtocol.BuildVersion, 123, "worker.exe"))),
+                    "snapshot-status" => Task.FromResult(new BrokerReply(true, VolumeSnapshots: ActiveSnapshots)),
+                    "snapshot-create" => Task.FromResult(new BrokerReply(true, VolumeSnapshots: createdInfo,
+                        SnapshotAction: new SnapshotActionResult(@"C:\", createdInfo, 1, "{id}", "Created"))),
+                    "snapshot-clear" => Task.FromResult(new BrokerReply(true, VolumeSnapshots: VolumeSnapshotInfo.None(),
+                        SnapshotAction: new SnapshotActionResult(@"C:\", VolumeSnapshotInfo.None(), 2, null, "Cleared"))),
+                    _ => Task.FromResult(new BrokerReply(true))
+                };
+            },
+            () => () => { },
+            (_, _) => Task.CompletedTask);
+
+        var status = await client.QueryVolumeSnapshotsAsync(@"C:\");
+        Assert.Equal(ActiveSnapshots, status);
+
+        var created = await client.CreateVolumeSnapshotAsync(@"C:\");
+        Assert.Equal(1, created.AffectedCount);
+
+        var cleared = await client.ClearVolumeSnapshotsAsync(@"C:\");
+        Assert.Equal(2, cleared.AffectedCount);
+
+        Assert.Contains(received, c => c.Action == "snapshot-status" && c.Volume == @"C:\");
+        Assert.Contains(received, c => c.Action == "snapshot-create" && c.Volume == @"C:\" && c.ClientBuild == BrokerProtocol.BuildVersion);
+        Assert.Contains(received, c => c.Action == "snapshot-clear" && c.Volume == @"C:\" && c.ClientBuild == BrokerProtocol.BuildVersion);
+    }
+
+    private static JobSnapshot RunOnFakeDrive(
+        FakeDrive.FakeDrive drive,
+        JobRequest request,
+        Func<string, CancellationToken, SnapshotActionResult>? clearSnapshots = null,
+        Func<string, CancellationToken, SnapshotActionResult>? createSnapshot = null)
     {
         string root = Path.Combine(Path.GetTempPath(), "Tedd.Defrag.Tests", "Snapshot_" + Guid.NewGuid().ToString("N"));
         try
         {
             var store = new JobStore(root);
             store.SaveRequest(request);
-            new JobExecutor(store, _ => drive).Run(request, CancellationToken.None);
+            new JobExecutor(store, _ => drive, clearSnapshots: clearSnapshots, createSnapshot: createSnapshot)
+                .Run(request, CancellationToken.None);
             return Assert.IsType<JobSnapshot>(store.ReadReport(request.Id));
         }
         finally

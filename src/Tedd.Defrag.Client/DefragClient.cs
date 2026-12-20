@@ -24,7 +24,7 @@ public sealed class DefragClient
 
     public async Task<BrokerReply> Send(BrokerCommand command, bool startBroker = false, CancellationToken token = default)
     {
-        bool submitsWork = command.Action == "submit";
+        bool submitsWork = command.Action is "submit" or "snapshot-create" or "snapshot-clear";
         if (startBroker || submitsWork)
         {
             await EnsureMatchingBroker(startBroker, token);
@@ -44,6 +44,24 @@ public sealed class DefragClient
                 _ => PersistSettings(store, command.Settings)
             };
         }
+    }
+
+    public async Task<VolumeSnapshotInfo?> QueryVolumeSnapshotsAsync(string volume, bool startBroker = false, CancellationToken token = default)
+    {
+        var reply = await Send(new("snapshot-status", Volume: volume), startBroker: startBroker, token: token);
+        return reply.VolumeSnapshots;
+    }
+
+    public async Task<SnapshotActionResult> CreateVolumeSnapshotAsync(string volume, CancellationToken token = default)
+    {
+        var reply = await Send(new("snapshot-create", Volume: volume), startBroker: true, token: token);
+        return reply.SnapshotAction ?? throw new IOException("The worker returned no snapshot creation result.");
+    }
+
+    public async Task<SnapshotActionResult> ClearVolumeSnapshotsAsync(string volume, CancellationToken token = default)
+    {
+        var reply = await Send(new("snapshot-clear", Volume: volume), startBroker: true, token: token);
+        return reply.SnapshotAction ?? throw new IOException("The worker returned no snapshot clear result.");
     }
 
     public async Task<MapRegion?> LookupClusterFiles(Guid id, long start, long length, CancellationToken token = default)

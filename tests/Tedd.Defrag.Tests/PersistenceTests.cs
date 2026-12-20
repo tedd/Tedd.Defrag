@@ -43,7 +43,8 @@ public class PersistenceTests
                 SnapshotMode = SnapshotHandlingMode.Block,
                 ExcludeSystemVolumeInformation = false,
                 AlignToVssBlockSize = false,
-                SnapshotMaxFragmentMiB = "128"
+                SnapshotMaxFragmentMiB = "128",
+                ClearSnapshotsBeforeAndCreateAfter = true
             };
 
             store.SaveDesktopSettings(expected);
@@ -65,6 +66,7 @@ public class PersistenceTests
             Assert.Equal(expected.ExcludeSystemVolumeInformation, actual.ExcludeSystemVolumeInformation);
             Assert.Equal(expected.AlignToVssBlockSize, actual.AlignToVssBlockSize);
             Assert.Equal(expected.SnapshotMaxFragmentMiB, actual.SnapshotMaxFragmentMiB);
+            Assert.Equal(expected.ClearSnapshotsBeforeAndCreateAfter, actual.ClearSnapshotsBeforeAndCreateAfter);
             Assert.True(File.Exists(Path.Combine(root, "desktop-settings.json")));
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }

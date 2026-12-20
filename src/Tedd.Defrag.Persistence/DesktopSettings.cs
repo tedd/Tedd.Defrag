@@ -35,6 +35,7 @@ public sealed record DesktopSettings
     public bool ExcludeSystemVolumeInformation { get; init; } = true;
     public bool AlignToVssBlockSize { get; init; } = true;
     public string SnapshotMaxFragmentMiB { get; init; } = "64";
+    public bool ClearSnapshotsBeforeAndCreateAfter { get; init; }
 }
 
 public sealed record DesktopPathRule(PathRule Rule, bool Directory);
