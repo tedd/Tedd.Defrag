@@ -300,7 +300,7 @@ internal static class Program
         version                                  Print the compiled application version
         update                                   Check GitHub Releases and offer an in-place update
         volumes [--json]                       List local volumes and capabilities
-        tui [C:]                               Interactive Tedd.TUI dashboard
+        tui [C:]                               Interactive Speed Disk TUI (Tedd.TUI)
         analyze C: [--json]                     Analyze allocation and file fragmentation
         optimize C: --policy MinimumWrite       Preview a bounded layout plan
         defrag C: --path C:\Data\file.bin        Preview selected-file optimization
