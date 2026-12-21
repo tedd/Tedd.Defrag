@@ -15,6 +15,7 @@ public sealed class MapThumbnailDrawable : IDrawable
         canvas.FillColor = ToColor(Palette.Canvas);
         canvas.FillRoundedRectangle(bounds, 6);
         int count = Cells.Length;
+        while (count > 0 && Cells[count - 1].Clusters == 0) count--;
         if (count == 0 || bounds.Width <= 4 || bounds.Height <= 4) return;
 
         RectF area = bounds.Inflate(-3, -3);

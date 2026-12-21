@@ -232,10 +232,14 @@ public sealed class SpeedDiskTuiTests(ITestOutputHelper output)
     {
         var palette = SpeedDiskPalette.NortonClassic;
         Assert.Equal(SpeedDiskBlockKind.Unused, SpeedDiskMap.Classify(new(100, 0, 0, 0, 0, 0, 0)));
+        Assert.Equal(SpeedDiskBlockKind.Unused, SpeedDiskMap.Classify(new(100, 10, 0, 0, 10, 0, 0)));
         Assert.Equal(SpeedDiskBlockKind.Used, SpeedDiskMap.Classify(new(100, 100, 0, 0, 0, 0, 0)));
+        Assert.Equal(SpeedDiskBlockKind.Used, SpeedDiskMap.Classify(new(100, 50, 0, 0, 0, 0, 0)));
         Assert.Equal(SpeedDiskBlockKind.Fragmented, SpeedDiskMap.Classify(new(100, 100, 20, 0, 0, 0, 0)));
         Assert.Equal(SpeedDiskBlockKind.Metadata, SpeedDiskMap.Classify(new(100, 100, 0, 50, 0, 0, 0)));
+        Assert.Equal(SpeedDiskBlockKind.Metadata, SpeedDiskMap.Classify(new(100, 25, 0, 25, 0, 0, 0)));
         Assert.Equal(SpeedDiskBlockKind.Unmovable, SpeedDiskMap.Classify(new(100, 100, 0, 0, 80, 0, 0)));
+        Assert.Equal(SpeedDiskBlockKind.Unmovable, SpeedDiskMap.Classify(new(100, 60, 0, 0, 30, 0, 0)));
         Assert.Equal(SpeedDiskBlockKind.Reading, SpeedDiskMap.Classify(new(100, 100, 0, 0, 0, 10, 0)));
         Assert.Equal(SpeedDiskBlockKind.Writing, SpeedDiskMap.Classify(new(100, 100, 0, 0, 0, 0, 10)));
         Assert.Equal(SpeedDiskBlockKind.Scanning, SpeedDiskMap.Classify(new(100, 0, 0, 0, 0, 0, 0, Unknown: 100)));

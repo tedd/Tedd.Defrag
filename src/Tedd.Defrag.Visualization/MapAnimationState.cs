@@ -503,26 +503,11 @@ public sealed class MapAnimationState
     }
 
     /// <summary>
-    /// Computes an enriched visual color for a cell that preserves <see cref="MapAggregator.Color(in MapCell, MapPalette)"/>
-    /// semantics while subtly modulating occupancy density so partially-filled cells have organic depth.
+    /// Computes the display color for a cell, matching <see cref="MapAggregator.Color(in MapCell, MapPalette)"/>
+    /// so the GPU map, overview strip, and report thumbnails visualize partial free space consistently.
     /// </summary>
     public static uint ComputeEnhancedColor(in MapCell c, MapPalette palette)
-    {
-        uint baseColor = MapAggregator.Color(c, palette);
-        if (c.Clusters <= 0 || c.Unknown > 0 || c.Moving > 0 || c.Verified > 0 || c.Allocated == 0)
-            return baseColor;
-
-        // Modulate partially-allocated cells softly toward canvas/free so occupancy depth reads naturally.
-        float occ = Math.Clamp((float)c.Allocated / c.Clusters, 0f, 1f);
-        if (occ >= 0.92f) return baseColor;
-
-        float weight = 0.42f + 0.58f * occ;
-        uint bg = palette.Canvas;
-        uint r = (uint)Math.Clamp((int)(((bg >> 16) & 255) * (1f - weight) + ((baseColor >> 16) & 255) * weight), 0, 255);
-        uint g = (uint)Math.Clamp((int)(((bg >> 8) & 255) * (1f - weight) + ((baseColor >> 8) & 255) * weight), 0, 255);
-        uint b = (uint)Math.Clamp((int)((bg & 255) * (1f - weight) + (baseColor & 255) * weight), 0, 255);
-        return 0xFF000000u | (r << 16) | (g << 8) | b;
-    }
+        => MapAggregator.Color(c, palette);
 
     private int FindNearbyFragmented(ReadOnlySpan<MapCell> cells, int count, int anchor)
     {

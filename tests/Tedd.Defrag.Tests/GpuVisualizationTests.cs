@@ -93,8 +93,19 @@ public sealed class GpuVisualizationTests
         var partial = new MapCell(100, 25, 0, 0, 0, 0, 0);
         var free = new MapCell(100, 0, 0, 0, 0, 0, 0);
 
-        Assert.Equal(MapPalette.Dark.Allocated, MapAnimationState.ComputeEnhancedColor(full, MapPalette.Dark));
-        Assert.Equal(MapPalette.Dark.FreeSpace, MapAnimationState.ComputeEnhancedColor(free, MapPalette.Dark));
-        Assert.NotEqual(MapPalette.Dark.Allocated, MapAnimationState.ComputeEnhancedColor(partial, MapPalette.Dark));
+        foreach (var palette in new[] { MapPalette.Dark, MapPalette.Light })
+        {
+            uint fullColor = MapAnimationState.ComputeEnhancedColor(full, palette);
+            uint partialColor = MapAnimationState.ComputeEnhancedColor(partial, palette);
+            uint freeColor = MapAnimationState.ComputeEnhancedColor(free, palette);
+
+            Assert.Equal(palette.Allocated, fullColor);
+            Assert.Equal(palette.FreeSpace, freeColor);
+            Assert.Equal(MapAggregator.Color(partial, palette), partialColor);
+            Assert.NotEqual(palette.Allocated, partialColor);
+            Assert.NotEqual(palette.FreeSpace, partialColor);
+            // Partial occupancy blends toward FreeSpace (brighter), never darker toward Canvas.
+            Assert.True(((partialColor >> 16) & 255) > ((fullColor >> 16) & 255));
+        }
     }
 }

@@ -59,8 +59,10 @@ internal static class SpeedDiskMap
         if (cell.Moving > 0) return SpeedDiskBlockKind.Reading;
         if (cell.Verified > 0) return SpeedDiskBlockKind.Writing;
         if (cell.Allocated <= 0) return cell.Unknown > 0 ? SpeedDiskBlockKind.Scanning : SpeedDiskBlockKind.Unused;
-        if (cell.Metadata > cell.Clusters / 8) return SpeedDiskBlockKind.Metadata;
-        if (cell.Excluded > cell.Clusters / 3) return SpeedDiskBlockKind.Unmovable;
+        long known = Math.Max(1, cell.Clusters - cell.Unknown);
+        if (cell.Metadata > known / 8) return SpeedDiskBlockKind.Metadata;
+        if (cell.Allocated < known - cell.Allocated) return SpeedDiskBlockKind.Unused;
+        if (cell.Excluded > cell.Allocated / 3) return SpeedDiskBlockKind.Unmovable;
         if (cell.Fragmented > 0) return SpeedDiskBlockKind.Fragmented;
         return SpeedDiskBlockKind.Used;
     }

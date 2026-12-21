@@ -74,23 +74,39 @@ public static class MapAggregator
 
     public static uint Color(in MapCell c, MapPalette palette)
     {
-        if (c.Clusters == 0 || c.Unknown > 0) return palette.Canvas;
+        if (c.Clusters <= 0 || c.Unknown > 0) return palette.Canvas;
         if (c.Moving > 0) return palette.Moving;
         if (c.Verified > 0) return palette.Verified;
-        if (c.Allocated == 0) return palette.FreeSpace;
-        if (c.Metadata > c.Clusters / 8) return palette.Metadata;
-        if (c.Excluded > c.Clusters / 3) return palette.Excluded;
-        if (c.Fragmented > 0)
+        if (c.Allocated <= 0) return palette.FreeSpace;
+
+        // Classify the allocated portion of the cell so sparse leftover files in a mostly-free
+        // cell retain their true category instead of falling back to ordinary allocation.
+        uint content;
+        if (c.Metadata > c.Allocated / 8) content = palette.Metadata;
+        else if (c.Excluded > c.Allocated / 3) content = palette.Excluded;
+        else if (c.Fragmented > 0)
         {
-            // Density of fragmented-file clusters in this cell, not extent count
-            // or predicted performance. Keep ordinary allocation a separate hue.
-            double density = Math.Clamp((double)c.Fragmented / c.Clusters, 0, 1);
-            uint low = palette.FragmentedLow, high = palette.Fragmented;
-            uint r = (uint)Math.Round((low >> 16 & 255) * (1 - density) + (high >> 16 & 255) * density);
-            uint g = (uint)Math.Round((low >> 8 & 255) * (1 - density) + (high >> 8 & 255) * density);
-            uint b = (uint)Math.Round((low & 255) * (1 - density) + (high & 255) * density);
-            return 0xFF000000 | r << 16 | g << 8 | b;
+            // Density of fragmented-file clusters within this cell's allocated space, not extent
+            // count or predicted performance. Keep ordinary allocation a separate hue.
+            double density = Math.Clamp((double)c.Fragmented / c.Allocated, 0, 1);
+            content = Blend(palette.FragmentedLow, palette.Fragmented, density);
         }
-        return palette.Allocated;
+        else content = palette.Allocated;
+
+        if (c.Allocated >= c.Clusters) return content;
+
+        // Blend proportionally toward FreeSpace by occupancy so partially-free cells visually
+        // reflect how much free space they contain rather than rendering as 100% solid.
+        double occupancy = Math.Clamp((double)c.Allocated / c.Clusters, 0, 1);
+        return Blend(palette.FreeSpace, content, occupancy);
+    }
+
+    private static uint Blend(uint from, uint to, double weight)
+    {
+        double inverse = 1.0 - weight;
+        uint r = (uint)Math.Round(((from >> 16) & 255) * inverse + ((to >> 16) & 255) * weight);
+        uint g = (uint)Math.Round(((from >> 8) & 255) * inverse + ((to >> 8) & 255) * weight);
+        uint b = (uint)Math.Round((from & 255) * inverse + (to & 255) * weight);
+        return 0xFF000000u | (r << 16) | (g << 8) | b;
     }
 }
